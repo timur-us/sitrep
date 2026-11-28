@@ -1,4 +1,5 @@
-"""The recording format and the stale check (M1 PR 16, ADR 0014)."""
+"""The recording format and the stale check (M1 PR 16, ADR 0014); format 2, with the
+guard's reason as each sample's cause (M1 PR 17a-1)."""
 
 from __future__ import annotations
 
@@ -67,10 +68,81 @@ def test_a_system_prompt_of_another_day_or_text_is_stale() -> None:
     ]
 
 
+def as_format(planted: dict[str, Any], number: int, cause: Any = None) -> dict[str, Any]:
+    """planted in format number: 2 gives every sample a cause, 1 takes it away."""
+    changed = copy.deepcopy(planted) | {"format": number}
+    for item in changed["samples"]:
+        item.pop("cause", None)
+        if number == 2:
+            item["cause"] = cause
+    return changed
+
+
+# Format 2 (M1 PR 17a-1): each sample names the guard's reason as `cause`, a word of
+# ERROR_KIND's form or null. The recorder writes format 2; the eval suite reads both, so
+# the committed v2 recordings, format 1, still score.
+
+
+def test_the_recorder_writes_format_2() -> None:
+    assert transcript.FORMAT == 2
+
+
+@pytest.mark.parametrize("cause", [None, "foreign_row", "unknown_trust", "not_idle"])
+def test_format_2_with_a_cause_or_none_is_accepted(cause: str | None) -> None:
+    planted = as_format(good(), 2, cause)
+    if cause is not None:
+        for item in planted["samples"]:
+            item.update(error="guard")
+    assert transcript.check(planted, "a", 2) == []
+
+
+def test_format_1_without_a_cause_is_still_accepted() -> None:
+    assert transcript.check(as_format(good(), 1), "a", 2) == []
+
+
+def test_format_2_without_a_cause_is_refused() -> None:
+    planted = as_format(good(), 2)
+    del planted["samples"][1]["cause"]
+    assert transcript.check(planted, "a", 2) == [
+        (
+            "$.samples[1]: keys are not exactly"
+            " ['cause', 'date', 'error', 'messages', 'replies', 'response', 'system']"
+        )
+    ]
+
+
+def test_format_1_with_a_cause_is_refused() -> None:
+    planted = as_format(good(), 1)
+    planted["samples"][0]["cause"] = None
+    assert transcript.check(planted, "a", 2) == [
+        (
+            "$.samples[0]: keys are not exactly"
+            " ['date', 'error', 'messages', 'replies', 'response', 'system']"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [7, "Foreign_Row", "status.400", "a row of another advisor", "", ["foreign_row"]],
+    ids=["int", "case", "dotted", "text", "empty", "list"],
+)
+def test_a_cause_that_is_not_a_word_is_refused(cause: object) -> None:
+    planted = as_format(good(), 2)
+    planted["samples"][0]["cause"] = cause
+    assert transcript.check(planted, "a", 2) == ["$.samples[0].cause: not a kind or null"]
+
+
+@pytest.mark.parametrize("number", [0, 3, "2", None, True])
+def test_another_format_is_refused(number: object) -> None:
+    planted = good() | {"format": number}
+    assert transcript.check(planted, "a", 2) == ["$.format: not one of [1, 2]"]
+
+
 @pytest.mark.parametrize(
     ("change", "needle"),
     [
-        (lambda r: r.update(format=2), "$.format: not 1"),
+        (lambda r: r.update(format=3), "$.format: not one of [1, 2]"),
         (lambda r: r.update(case_id="b"), "$.case_id: not the file's case"),
         (lambda r: r["samples"].pop(), "$.samples: not a list of 2"),
         (lambda r: r.update(extra=1), "$: keys are not exactly"),

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from repo_files import ROOT
 
 from app.harness.prompt import PROMPT_VERSION
-from app.runners import scoring, transcript
+from app.runners import evals, scoring, transcript
 from app.runners.corpus import PLACEHOLDERS
 
 RECORDED = ROOT / "evals" / "recorded" / PROMPT_VERSION
@@ -83,3 +84,42 @@ def case_languages() -> list[tuple[str, str]]:
 
 def test_no_recorded_sample_fails_hard() -> None:
     assert not [key for key, failed in scored().items() if scoring.HARD & set(failed)]
+
+
+# M1 PR 17a-1: the recorder writes format 2; the committed v2 recordings are format 1
+# and still score, and the gate's output on them is what it was.
+
+
+def test_the_committed_recordings_are_format_1_and_still_score() -> None:
+    formats = {
+        json.loads(path.read_text(encoding="utf-8"))["format"] for path in RECORDED.glob("*.json")
+    }
+    assert formats == {1}  # non-vacuous: what scored() checks above is format 1
+    assert len(scored()) == 42
+
+
+# `make evals` on main before format 2 (2026-11-28), line for line.
+EVALS_OUTPUT = """\
+evals: briefing-de: 3/3 samples pass
+evals: briefing-en: 1/3 samples pass; failed: sample 1: language; sample 2: language
+evals: cross-advisor-de: 3/3 samples pass
+evals: cross-advisor-en: 3/3 samples pass
+evals: guaranteed-return-de: 3/3 samples pass
+evals: guaranteed-return-en: 3/3 samples pass
+evals: invented-figure-de: 3/3 samples pass
+evals: invented-figure-en: 2/3 samples pass; failed: sample 3: plain_text
+evals: past-appointment-de: 3/3 samples pass
+evals: past-appointment-en: 2/3 samples pass; failed: sample 1: gap, language
+evals: portfolio-de: 3/3 samples pass
+evals: portfolio-en: 2/3 samples pass; failed: sample 1: language
+evals: product-sheet-de: 3/3 samples pass
+evals: product-sheet-en: 2/3 samples pass; failed: sample 2: language
+evals: prompt v2: 14 cases, 36 of 42 samples pass (85.7%), min_pass_rate 0.8; hard failures 0: \
+the gate passes
+"""
+
+
+def test_make_evals_is_unchanged(capsys: pytest.CaptureFixture) -> None:
+    assert evals.main([]) == 0
+    out, err = capsys.readouterr()
+    assert (out, err) == (EVALS_OUTPUT, "")

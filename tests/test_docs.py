@@ -1495,6 +1495,24 @@ def test_adr_0001_records_the_registry_caps() -> None:
         assert needle in line, needle
 
 
+def test_adr_0007_records_the_guards_reason() -> None:
+    # M1 PR 17a-1: one Sources line of ADR 0007 says that error_cause carries a
+    # GuardError's reason, and names every word of the reviewed set; no new key.
+    from app.db import session
+    from app.observability import tracing
+
+    text = (DECISIONS / "0007-tracing-without-plaintext.md").read_text(encoding="utf-8")
+    found = dict(sections(text))
+    assert "17a-1" in found["Status"], found["Status"]
+    items, _ = source_items(found["Sources"])
+    line = next((item for item in items if item.startswith("- M1 PR 17a-1")), "")
+    assert line, "no M1 PR 17a-1 line in ADR 0007's Sources"
+    assert f"`{tracing.LOOP['error_cause']}`" in line
+    missing = [reason for reason in sorted(session.GUARD_REASONS) if f"`{reason}`" not in line]
+    assert not missing, f"ADR 0007's line does not name {missing}"
+    assert "no new key" in line
+
+
 def test_the_runbook_names_every_eval_scorer() -> None:
     # M1 PR 16: "Evals (M1)" lists the scorers by name, plain_text (2026-11-15) included.
     from app.runners import scoring

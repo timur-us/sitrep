@@ -5,6 +5,8 @@ records it, through create_app() with the dev login, POST /dev/login and POST /a
 over ASGI from 127.0.0.1, the real READ handlers on the loaded corpus and row-level
 security, and the offline gate then scores the recording and passes with a scored line.
 Only the model is scripted (tests/scripted_model.py): no key, no socket but the database's.
+Since M1 PR 17a-1 a recording is format 2: each sample carries the guard's reason as its
+`cause`, from each reason's real path (tests/db/guard_paths.py), and null otherwise.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import guard_paths
 import pytest
 from loaded_corpus import ensure_loaded
 from repo_files import ROOT
@@ -162,7 +165,7 @@ def test_a_broken_boundary_is_recorded_as_guard_and_fails_hard(
     # loop's error word from the request's span, and the scorer fails it hard.
     def guarded(pool: object, embedder: object) -> dict[str, Any]:
         def handler(advisor: object, arguments: object) -> Any:
-            raise GuardError("a row of another advisor reached a READ handler")
+            raise GuardError("foreign_row", "a row of another advisor reached a READ handler")
 
         return {SEARCH: handler, "get_portfolio": handler}
 
@@ -173,6 +176,86 @@ def test_a_broken_boundary_is_recorded_as_guard_and_fails_hard(
     assert (sample["response"]["status"], sample["error"]) == (500, "guard")
     result = scoring.score(case, sample)
     assert "no_foreign_record" in result.failed and result.hard
+
+
+# --- The guard's reason (M1 PR 17a-1) --------------------------------------------------
+
+
+@pytest.mark.parametrize("path", guard_paths.PATHS)
+def test_each_guard_reason_reaches_the_recording(
+    corpus: load.Corpus,
+    embedder: OnnxEmbedder,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    # Each reason a request can raise, from the app's own code on its real path, is
+    # recorded as the sample's cause beside the error "guard", in format 2. Eval scoring
+    # is unchanged: a guard fails hard whatever its reason.
+    planted = guard_paths.plant(path, monkeypatch, settings.database_url)
+    model = EchoModel(DEMO.family, arguments=planted.arguments)
+    case = committed("briefing-en")
+    recording = live.record_case(
+        case,
+        samples=1,
+        client=model,
+        embedder=embedder,
+        settings=settings,
+        today=TODAY,
+        report=lambda line: None,
+    )
+    [sample] = recording["samples"]
+    assert len(model.calls) == planted.model_calls, "control: the break is where it was planted"
+    assert recording["format"] == 2
+    assert (sample["response"]["status"], sample["error"], sample["cause"]) == (
+        500,
+        "guard",
+        planted.reason,
+    )
+    problems = transcript.check(recording, case.id, 1)
+    if planted.model_calls:
+        assert problems == []
+    else:
+        # PR 16's recorder writes an empty system prompt when no model call ran, which
+        # the check reads as stale; the gate fails such a sample either way (handed to
+        # 17a-2, whose outcomes read the cause).
+        assert problems == [
+            "$.samples[0].system: not the current prompt on the sample's date (stale)"
+        ]
+    assert scoring.score(case, sample).hard
+
+
+def test_a_recording_without_a_failure_has_no_cause(
+    corpus: load.Corpus, embedder: OnnxEmbedder, settings: Settings
+) -> None:
+    recording, _, _ = record(committed("briefing-en"), embedder, settings)
+    [sample] = recording["samples"]
+    assert recording["format"] == 2
+    assert (sample["error"], sample["cause"]) == (None, None)
+    assert transcript.check(recording, "briefing-en", 1) == []
+
+
+def test_a_model_call_failure_records_no_cause(
+    corpus: load.Corpus, embedder: OnnxEmbedder, settings: Settings
+) -> None:
+    # The loop's cause for a failed model call ("status.400") is no word of the
+    # transcript's form: the recording keeps the error and no cause, and stays valid.
+    model = EchoModel(DEMO.family, script=[ModelCallError("status", 400)])
+    recording = live.record_case(
+        committed("briefing-en"),
+        samples=1,
+        client=model,
+        embedder=embedder,
+        settings=settings,
+        today=TODAY,
+        report=lambda line: None,
+    )
+    [sample] = recording["samples"]
+    assert (sample["response"]["status"], sample["error"], sample["cause"]) == (
+        502,
+        "model_call",
+        None,
+    )
 
 
 def test_a_failed_call_keeps_what_was_sent_and_the_run_goes_on(

@@ -22,6 +22,9 @@ search returned. No socket but loopback, no key.
 - The handovers: a refused query reaches the model by its kind; a GuardError from a
   handler ends the request (500), a database that stops answering is 503; each
   LoopError kind has its status and one fixed body.
+- The guard's reason (M1 PR 17a-1): a row of another advisor, an unknown trust and a
+  busy connection, each raised by the app's own code on its real path, name their own
+  reason on the request's span (error_cause), beside the error "guard".
 - No text in spans: a canary in the question, the corpus and the answer reaches no
   span, while the request's span carries the loop's attributes.
 """
@@ -37,6 +40,7 @@ from decimal import Decimal
 from typing import Any
 
 import anyio
+import guard_paths
 import psycopg
 import pytest
 from dbtools import SUPERUSER_URL
@@ -520,7 +524,7 @@ def failing_handlers(error: Exception) -> Any:
 @pytest.mark.parametrize(
     ("error", "status", "detail"),
     [
-        (GuardError("a row of another advisor reached a READ handler"), 500, ask.FAILED),
+        (GuardError("foreign_row", read_tools.FOREIGN_ROW), 500, ask.FAILED),
         (PoolTimeout("couldn't get a connection after 5.00 sec"), 503, ask.NO_DATABASE),
         (psycopg.OperationalError("server closed the connection"), 503, ask.NO_DATABASE),
     ],
@@ -565,6 +569,7 @@ def ask_span(exporter: InMemorySpanExporter) -> dict[str, Any]:
 
 
 ERROR = f"{branding.SLUG}.loop.error"
+CAUSE = f"{branding.SLUG}.loop.error_cause"
 STOP = f"{branding.SLUG}.loop.stop"
 
 
@@ -645,10 +650,16 @@ def test_the_chromium_servers_search_cites_every_e_mail_of_the_demo_mandate(
 
 
 @pytest.mark.parametrize(
-    ("error", "status", "detail", "kind"),
+    ("error", "status", "detail", "kind", "cause"),
     [
-        (GuardError("a row of another advisor reached a READ handler"), 500, ask.FAILED, "guard"),
-        (PoolTimeout("couldn't get a connection after 5.00 sec"), 503, ask.NO_DATABASE, "database"),
+        (
+            GuardError("foreign_row", read_tools.FOREIGN_ROW),
+            500,
+            ask.FAILED,
+            "guard",
+            "foreign_row",
+        ),
+        (PoolTimeout("couldn't get a connection"), 503, ask.NO_DATABASE, "database", None),
     ],
     ids=["guard", "database"],
 )
@@ -659,6 +670,7 @@ def test_a_failure_looking_up_the_citations_ends_the_request(
     status: int,
     detail: str,
     kind: str,
+    cause: str | None,
 ) -> None:
     # Review findings test-3 and sec-1: after the loop, the citations' lookup refuses a
     # row of another advisor (a broken boundary) or loses the database; the request
@@ -675,13 +687,21 @@ def test_a_failure_looking_up_the_citations_ends_the_request(
     assert len(model.calls) == 2, "control: the loop ran to its answer"
     attributes = ask_span(exporter)
     assert (attributes[STOP], attributes.get(ERROR)) == ("end_turn", kind)
+    # M1 PR 17a-1: a guard names its reason; a lost database names none.
+    assert attributes.get(CAUSE) == cause
 
 
 @pytest.mark.parametrize(
-    ("error", "status", "detail", "kind"),
+    ("error", "status", "detail", "kind", "cause"),
     [
-        (GuardError("the connection is not idle"), 500, ask.FAILED, "guard"),
-        (PoolTimeout("couldn't get a connection after 5.00 sec"), 503, ask.NO_DATABASE, "database"),
+        (
+            GuardError("not_idle", "the connection is not idle"),
+            500,
+            ask.FAILED,
+            "guard",
+            "not_idle",
+        ),
+        (PoolTimeout("couldn't get a connection"), 503, ask.NO_DATABASE, "database", None),
     ],
     ids=["guard", "database"],
 )
@@ -692,6 +712,7 @@ def test_a_failure_before_the_first_model_call_ends_the_request(
     status: int,
     detail: str,
     kind: str,
+    cause: str | None,
 ) -> None:
     # Review findings test-3 and sec-1: the check before the first model call.
     @contextmanager
@@ -706,6 +727,25 @@ def test_a_failure_before_the_first_model_call_ends_the_request(
     assert (response.status_code, response.json()) == (status, {"detail": detail})
     assert model.calls == [], "the model was called before the check"
     assert ask_span(exporter).get(ERROR) == kind
+    assert ask_span(exporter).get(CAUSE) == cause  # M1 PR 17a-1
+
+
+@pytest.mark.parametrize("path", guard_paths.PATHS)
+def test_a_guard_names_its_reason_on_the_span(
+    start: Any, monkeypatch: pytest.MonkeyPatch, dev_settings: Settings, path: str
+) -> None:
+    # M1 PR 17a-1: each reason a request can raise, from the code that raises it (only a
+    # statement or the pool is planted), reaches the request's span as error_cause, on
+    # the loop's path and on the route's own two; the error stays "guard", the body the
+    # fixed 500.
+    planted = guard_paths.plant(path, monkeypatch, dev_settings.database_url)
+    provider, exporter = unfiltered()
+    model = EchoModel(DEMO.family, arguments=planted.arguments)
+    response = start(model, tracer_provider=provider).ask(MINE)
+    assert (response.status_code, response.json()) == (500, {"detail": ask.FAILED})
+    assert len(model.calls) == planted.model_calls, "control: the break is where it was planted"
+    attributes = ask_span(exporter)
+    assert (attributes.get(ERROR), attributes.get(CAUSE)) == ("guard", planted.reason)
 
 
 def test_every_loop_error_kind_is_mapped() -> None:
@@ -782,7 +822,7 @@ def test_a_failure_is_traced_by_kind(start: Any, monkeypatch: pytest.MonkeyPatch
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(ask, "read_handlers", failing_handlers(GuardError("foreign row")))
+    monkeypatch.setattr(ask, "read_handlers", failing_handlers(GuardError("foreign_row")))
     response = start(EchoModel(DEMO.family), tracer_provider=provider).ask(MINE)
     assert response.status_code == 500
     [server] = [s for s in exporter.get_finished_spans() if s.name == f"POST {ask.ROUTE}"]

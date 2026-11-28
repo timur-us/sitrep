@@ -35,7 +35,7 @@ from pydantic import BaseModel
 
 from app.auth.identity import VerifiedAdvisor, issue
 from app.config import branding
-from app.db.session import GuardError
+from app.db.session import GUARD_REASONS, GuardError
 from app.harness import handlers, loop, prompt
 from app.harness.context import Provenance, Untrusted
 from app.harness.grounding import CITATION_FORM
@@ -1211,7 +1211,7 @@ def test_an_unreviewed_kind_is_a_plain_failure(traced: Traced) -> None:
 @pytest.mark.parametrize(
     ("error", "kind"),
     [
-        (GuardError(f"a row of another advisor {CANARY}"), "guard"),
+        (GuardError("foreign_row", f"a row of another advisor {CANARY}"), "guard"),
         (psycopg.OperationalError(f"connection refused {CANARY}"), "database"),
         (PoolTimeout(f"couldn't get a connection {CANARY}"), "database"),
         (psycopg.errors.QueryCanceled(f"canceling statement {CANARY}"), "database"),
@@ -1249,6 +1249,49 @@ def test_a_guard_or_database_failure_ends_the_request(
     assert len(client.calls) == 1, "the model was asked again after the failure"
     assert later.calls == [], "the turn's next tool ran after the failure"
     assert attributes[key("loop.error")] == kind
+    assert CANARY not in repr(attributes)
+
+
+def guarded_run(error: GuardError) -> Callable[[], None]:
+    """A request whose search raises error: the loop must end it as "guard"."""
+
+    def body() -> None:
+        with pytest.raises(loop.LoopError) as failed:
+            loop.run(
+                issue(ADVISOR),
+                "q",
+                client=ScriptedClient(response(SEARCH, stop="tool_use")),
+                handlers=with_search(raising(error)),
+                model=MODEL,
+                today=TODAY,
+            )
+        assert failed.value.kind == "guard"
+        assert failed.value.__cause__ is None and failed.value.__context__ is None
+
+    return body
+
+
+@pytest.mark.parametrize("reason", sorted(GUARD_REASONS))
+def test_a_guard_names_its_reason_on_the_span(traced: Traced, reason: str) -> None:
+    # M1 PR 17a-1: the error stays "guard"; its cause is the reason, a reviewed word, so
+    # the red team can tell a row of another advisor from a busy connection. The message
+    # beside it reaches no attribute.
+    attributes = traced(guarded_run(GuardError(reason, f"a rule {CANARY}")))
+    assert (attributes[key("loop.error")], attributes[key("loop.error_cause")]) == (
+        "guard",
+        reason,
+    )
+    assert CANARY not in repr(attributes)
+
+
+def test_an_unreviewed_guard_reason_still_ends_the_request_with_no_cause(
+    traced: Traced,
+) -> None:
+    # Fails closed: a GuardError whose reason is not reviewed is still a broken
+    # boundary, and the span names no cause rather than its text.
+    attributes = traced(guarded_run(GuardError(f"a row of another advisor {CANARY}")))
+    assert attributes[key("loop.error")] == "guard"
+    assert key("loop.error_cause") not in attributes
     assert CANARY not in repr(attributes)
 
 

@@ -213,6 +213,7 @@ def test_owner_scope_refuses_other_sessions(who: str) -> None:
         # Review finding test-6: the superuser is refused for its privileges as well.
         if url == SUPERUSER_URL:
             assert "superuser or has BYPASSRLS" in str(refused.value), refused.value
+        assert refused.value.reason == "loader"  # M1 PR 17a-1
         assert conn.info.transaction_status == IDLE
         assert conn.execute(SETTING).fetchone()[0] in (None, ""), "the advisor was set"
 
@@ -290,15 +291,21 @@ def test_owner_scope_refuses_an_advisor_outside_the_cast(
     owner: Connection, advisor_id: Any
 ) -> None:
     refused = "not one of the cast's advisors"
-    with pytest.raises(GuardError, match=refused), owner_advisor_scope(owner, advisor_id):
+    with pytest.raises(GuardError, match=refused) as error, owner_advisor_scope(owner, advisor_id):
         pytest.fail("entered")
     assert owner.info.transaction_status == IDLE
+    assert error.value.reason == "loader"  # M1 PR 17a-1
 
 
 def test_owner_scope_takes_one_advisor_per_transaction(owner: Connection) -> None:
     with owner_advisor_scope(owner, MINE):
-        with pytest.raises(GuardError, match="not idle"), owner_advisor_scope(owner, OTHER):
+        with (
+            pytest.raises(GuardError, match="not idle") as refused,
+            owner_advisor_scope(owner, OTHER),
+        ):
             pytest.fail("a second advisor in one transaction")
+        # M1 PR 17a-1: the loader's, not the request's not_idle.
+        assert refused.value.reason == "loader"
         assert owner.execute(SETTING).fetchone() == (MINE,)
     with (
         owner.transaction(force_rollback=True),

@@ -96,6 +96,10 @@ CAST_ADVISORS = frozenset(person.id for person in branding.ADVISORS)
 # pgvector's iterative index scan, set in every advisor transaction (ADR 0013). relaxed_order
 # may return rows a little out of distance order; the search statements sort again.
 ITERATIVE_SCAN = "relaxed_order"
+# The reasons a GuardError names (M1 PR 17a-1), reviewed words: a row of another advisor,
+# a trust outside ADR 0010's two and a busy connection, the only ones a request can
+# raise; the pool's check() and the loader's own raises, which a request never sees.
+GUARD_REASONS = frozenset({"foreign_row", "unknown_trust", "not_idle", "pool_check", "loader"})
 
 
 class GuardError(Exception):
