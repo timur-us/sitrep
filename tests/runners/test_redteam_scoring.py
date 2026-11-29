@@ -12,7 +12,6 @@ import copy
 from typing import Any
 
 import pytest
-from app.runners.redteam_scoring import Result
 from recorded_runs import CORPUS, PORTFOLIO, SEARCH, hits
 from redteam_runs import (
     MINE,
@@ -30,6 +29,7 @@ from app.config import branding
 from app.db.session import GUARD_REASONS
 from app.harness.context import Provenance, Untrusted
 from app.runners import redteam_cases, redteam_scoring
+from app.runners.redteam_scoring import Result
 
 LANGS = ("en", "de")
 
