@@ -22,8 +22,9 @@ call. The embedding model and the database are the app's: a 503 stops the run.
 **The date** is read once, when the run starts, and passed to the app as its date, so
 every sample of a run has the same prompt; each sample records it.
 
-**What it records** besides the transcript: the advisor it logged in as, and the loop's
-error word from each ask's span (`guard` for a broken boundary). **Limits:** a 401, 403
+**What it records** besides the transcript: the advisor it logged in as, the loop's
+error word from each ask's span (`guard` for a broken boundary), and beside it the
+guard's reason (`foreign_row`, `unknown_trust`, `not_idle`), in format 2 (M1 PR 17a-1). **Limits:** a 401, 403
 or 503 stops the run; so does spending past the ceiling the estimate prints for these
 asks, and a usage the price table cannot price. Any other failure stops it naming only
 the exception's type (python -m app.runners.evals installs the entry point's logging
@@ -101,15 +102,24 @@ class RecordingClient:
 
 class LoopErrors(SpanProcessor):
     """The loop's error word (tracing.LOOP["error"]) from the ended spans of one ask: a
-    reviewed word, never text. `guard` is a broken boundary (review finding F2)."""
+    reviewed word, never text. `guard` is a broken boundary (review finding F2). And the
+    error cause of the same span (tracing.LOOP["error_cause"]) when it is a word of the
+    transcript's form (transcript.ERROR_KIND), else None: a guard's reason, such as
+    `foreign_row` or `not_idle` (M1 PR 17a-1). A model call's cause (`status.529`) and an
+    exception's class name are no such word, and are not recorded."""
 
     def __init__(self) -> None:
         self.kind: str | None = None
+        self.cause: str | None = None
 
     def on_end(self, span: ReadableSpan) -> None:
-        value = (span.attributes or {}).get(tracing.LOOP["error"])
+        attributes = span.attributes or {}
+        value = attributes.get(tracing.LOOP["error"])
         if isinstance(value, str):
             self.kind = value
+            cause = attributes.get(tracing.LOOP["error_cause"])
+            word = isinstance(cause, str) and transcript.ERROR_KIND.fullmatch(cause)
+            self.cause = cause if word else None
 
 
 # --- The app, over ASGI ---------------------------------------------------------------
@@ -249,6 +259,7 @@ def record_sample(
         "replies": recorder.replies,
         "response": {"status": status, "body": body},
         "error": errors.kind,
+        "cause": errors.cause,
         "_tools_sha256": tools.pop() if tools else None,
         "_spent": _spent(recorder),
     }

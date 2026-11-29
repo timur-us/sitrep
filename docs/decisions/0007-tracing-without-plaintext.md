@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (Timur, 2026-10-29). Amended in M1 PRs 5, 9, 10 (Sources).
+Accepted (Timur, 2026-10-29). Amended: M1 PRs 5, 9, 10, 17a-1 (Sources).
 
 ## Date
 
@@ -46,6 +46,7 @@ SITREP (situation report) will carry client data and prompts through every reque
 - M1 PR 5: the plaintext refusal under header capture and the hooks from Watch; `TRACE_PLAINTEXT` is read as `SITREP_TRACE_PLAINTEXT` since ADR 0009. Timur's answer 5 to the PR 7 questions, `docs/plans/m0-foundation.md` (amendment recorded in PR 9), and `docs/plans/m1-mvp-core.md`, PR 5 (2026-11-08).
 - M1 PR 9: the grounding report, built for traces; an unknown cited id is model output, so it is counted and dropped. Its trace keys are approved in PR 10. `docs/plans/m1-mvp-core.md`, PR 9 and default 14 (2026-11-08).
 - M1 PR 10: the agent loop's span attributes, approved by name in `tracing.LOOP` and pinned in `tests/test_no_plaintext.py`: the prompt's version and sha256, the model, token counts, stop, turns, the registered tool names called, error types and class names, and the grounding counts, capped because the model steers them (PR 9 review sec-4). Three keys are OpenTelemetry's GenAI convention names (`gen_ai.*`), the rest sit under the product slug. The exporter checks keys, not values: the loop is what keeps the values free of text (review sec-12). Tool names and error types go on as sorted sets, so their order carries nothing (review sec-1). This fulfils the Watch item "M1 approves prompt hashes and lengths as attributes, by name". `docs/plans/m1-mvp-core.md`, PR 10 (2026-11-08).
+- M1 PR 17a-1: `sitrep.loop.error_cause` also carries a `GuardError`'s reason, one word of the reviewed set in `app/db/session.py`: `foreign_row`, `unknown_trust` and `not_idle`, the only ones a request can raise, and `pool_check` and `loader`, which a request never sees. The loop and the route set it beside the error `guard`, and the live recorder keeps it as a sample's `cause` (ADR 0014, format 2). A reason outside the set gives no cause, and the request still ends as `guard`; the message beside the reason reaches no span; no new key. `docs/plans/m1-mvp-core.md`, amendment of 2026-11-27, PR 17a-1 (2026-11-27).
 - CLAUDE.md, rule 10 (2026-10-27).
 - `docs/threat-model.md`, Eve and the audit trail (2026-10-27).
 - `docs/plans/m0-foundation.md`, "Tracing and logs" and PR 3 (2026-10-28).

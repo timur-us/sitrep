@@ -46,9 +46,12 @@ Every control sits here, between the model and the tools, where tests reach it:
   gives the model that kind, a fixed word, which goes to the span too (M1 PR 12). Any
   other exception from a handler gives the model a fixed "tool_failed" result, its class
   name going to the span, and the turn goes on; but a GuardError (a row of another
-  advisor reached the handler, or the pool refused a connection) ends the request as
-  LoopError("guard"), and a database that does not answer (psycopg's OperationalError)
-  as LoopError("database"). Any other exception becomes LoopError("internal").
+  advisor reached the handler, or the connection was not idle) ends the request as
+  LoopError("guard"), with its reason as the span's error cause (M1 PR 17a-1:
+  `foreign_row`, `unknown_trust`, `not_idle`, a reviewed word of
+  session.GUARD_REASONS; none for an unreviewed one), and a database that does not
+  answer (psycopg's OperationalError) as LoopError("database"). Any other exception
+  becomes LoopError("internal").
   LoopError carries a kind, no text, and the span is written on every path.
 - **Traces.** The request's span gets the attributes of tracing.LOOP and nothing else:
   the prompt's version and hash, the model, token counts, stop, turns, the registered
@@ -430,8 +433,10 @@ def _tool(
             return _refused(name, [{"type": error.kind, "msg": TOOL_REFUSED}]), True
         record.errors.add(_identifier(type(error).__name__))
         return _refused(name, [TOOL_FAILED]), True
-    except GuardError:
-        ended = "guard"  # a broken boundary, not a failed call: M2 alarms on it
+    except GuardError as error:
+        # A broken boundary, not a failed call: M2 alarms on it. Its reason is a
+        # reviewed word or None (app/db/session.py), never the message (M1 PR 17a-1).
+        ended, record.cause = "guard", error.reason
     except psycopg.OperationalError:
         ended = "database"  # PoolTimeout and QueryCanceled are OperationalErrors too
     except Exception as error:  # noqa: BLE001 - the model learns that it failed, the turn goes on

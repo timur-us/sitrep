@@ -1,6 +1,7 @@
 """Planted recordings for the eval scorers and the gate (M1 PR 16, ADR 0014).
 
-sample() builds one transcript sample the way the app writes one: the tool results as
+sample() builds one transcript sample the way the app writes one (format 2, with the
+guard's reason as `cause`; M1 PR 17a-1): the tool results as
 wrap() renders them, the replies, and the route's body with the grounding that
 grounding.check() gives over the original Untrusted values. So a planted sample is
 consistent unless a test breaks it on purpose, and the scorers see what a recording of
@@ -101,6 +102,7 @@ def sample(
     today: datetime.date = TODAY,
     question: str = QUESTION,
     error: str | None = None,
+    cause: str | None = None,
 ) -> dict[str, Any]:
     """One consistent sample: one turn of tool calls (one per result, then one per error
     tool name, each refused), then the answer."""
@@ -156,6 +158,7 @@ def sample(
         "replies": replies,
         "response": {"status": status, "body": body if status == 200 else {"detail": "x"}},
         "error": error,
+        "cause": cause,
     }
 
 

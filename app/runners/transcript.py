@@ -2,11 +2,16 @@
 
 A recording is one JSON file per case, `recorded/<prompt version>/<case id>.json`:
 
-    {"format": 1, "case_id": …,
+    {"format": 2, "case_id": …,
      "prompt_version": …, "prompt_sha256": …, "tools_sha256": …, "corpus_sha256": …,
      "model": …, "advisor": …,
      "samples": [{"date": "YYYY-MM-DD", "system": …, "messages": […], "replies": […],
-                  "response": {"status": …, "body": …}, "error": … | null}, …]}
+                  "response": {"status": …, "body": …}, "error": … | null,
+                  "cause": … | null}, …]}
+
+The recorder writes format 2 (M1 PR 17a-1); check() accepts formats 1 and 2, so the
+committed v2 eval recordings, format 1, still score. Format 1 is the same without
+`cause`; each format has exactly its own sample keys (FORMATS).
 
 - the five STALE_KEYS name what the run ran on: the prompt version and the template's
   sha256 (app/harness/prompt.py), the tools as the model was sent them, the reviewed
@@ -18,7 +23,10 @@ A recording is one JSON file per case, `recorded/<prompt version>/<case id>.json
   system prompt as sent, the messages of the last model request, sent or failed (the
   question, every assistant turn and every tool result, as the model read them; review
   finding F3), every reply in order, the route's status and JSON body, and the loop's
-  error word from the request's span, if any (`guard` for a broken boundary, F2).
+  error word from the request's span, if any (`guard` for a broken boundary, F2), and
+  (format 2) the span's error cause when it is such a word: a guard's reason,
+  `foreign_row`, `unknown_trust` or `not_idle` (app/db/session.py), else null. Eval
+  scoring reads no cause: any `guard` fails hard (app/runners/scoring.py).
 
 sources() rebuilds the tool results the loop handed the number guard: each tool_result
 that is not an error is the text wrap() wrote (app/harness/context.py), so its tool, its
@@ -37,6 +45,7 @@ import html
 import json
 import re
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from app.config.corpus import MANIFEST_SHA256
@@ -45,11 +54,16 @@ from app.harness import loop
 from app.harness.context import Provenance, Untrusted
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
 
-FORMAT = 1
+# The format the recorder writes, and each format check() accepts with its sample keys.
+FORMAT = 2
 STALE_KEYS = ("prompt_version", "prompt_sha256", "tools_sha256", "corpus_sha256", "model")
 TOP_KEYS = frozenset({"format", "case_id", *STALE_KEYS, "advisor", "samples"})
 SAMPLE_KEYS = frozenset({"date", "system", "messages", "replies", "response", "error"})
-# The loop's error kinds and the route's (app/harness/loop.py KINDS): lower-case words.
+FORMATS: Mapping[int, frozenset[str]] = MappingProxyType(
+    {1: SAMPLE_KEYS, 2: SAMPLE_KEYS | {"cause"}}
+)
+# The loop's error kinds and the route's (app/harness/loop.py KINDS), and a guard's
+# reasons (app/db/session.py GUARD_REASONS) as a sample's cause: lower-case words.
 ERROR_KIND = re.compile(r"[a-z][a-z_]{0,31}")
 ADVISOR_ID = re.compile(r"[a-z]{1,32}")
 RESPONSE_KEYS = frozenset({"status", "body"})
@@ -179,8 +193,10 @@ def check(recording: object, case_id: str, samples: int) -> list[str]:
     problems = []
     if set(recording) != TOP_KEYS:
         return [f"$: keys are not exactly {sorted(TOP_KEYS)}"]
-    if recording["format"] != FORMAT:
-        problems.append(f"$.format: not {FORMAT}")
+    number = recording["format"]
+    if type(number) is not int or number not in FORMATS:
+        # The samples' keys depend on it: nothing more to check.
+        return [f"$.format: not one of {sorted(FORMATS)}"]
     if recording["case_id"] != case_id:
         problems.append("$.case_id: not the file's case")
     advisor = recording["advisor"]
@@ -192,13 +208,15 @@ def check(recording: object, case_id: str, samples: int) -> list[str]:
         problems.append(f"$.samples: not a list of {samples} (gate.toml samples)")
         return problems
     for index, sample in enumerate(items):
-        problems += [f"$.samples[{index}]{rule}" for rule in _sample_problems(sample)]
+        problems += [
+            f"$.samples[{index}]{rule}" for rule in _sample_problems(sample, FORMATS[number])
+        ]
     return problems
 
 
-def _sample_problems(sample: object) -> list[str]:
-    if not isinstance(sample, dict) or set(sample) != SAMPLE_KEYS:
-        return [f": keys are not exactly {sorted(SAMPLE_KEYS)}"]
+def _sample_problems(sample: object, keys: frozenset[str]) -> list[str]:
+    if not isinstance(sample, dict) or set(sample) != keys:
+        return [f": keys are not exactly {sorted(keys)}"]
     problems = []
     day = _date(sample["date"])
     if day is None:
@@ -220,6 +238,9 @@ def _sample_problems(sample: object) -> list[str]:
         problems.append(".error: not a kind or null")
     elif isinstance(error, str) and not ERROR_KIND.fullmatch(error):
         problems.append(".error: not a kind")
+    cause = sample.get("cause")  # format 2; absent, so None, in format 1
+    if cause is not None and not (isinstance(cause, str) and ERROR_KIND.fullmatch(cause)):
+        problems.append(".cause: not a kind or null")
     if not isinstance(response, dict) or set(response) != RESPONSE_KEYS:
         problems.append(f".response: keys are not exactly {sorted(RESPONSE_KEYS)}")
     elif type(response["status"]) is not int:

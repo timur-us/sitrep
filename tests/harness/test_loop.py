@@ -1221,8 +1221,8 @@ def test_an_unreviewed_kind_is_a_plain_failure(traced: Traced) -> None:
 def test_a_guard_or_database_failure_ends_the_request(
     traced: Traced, error: Exception, kind: str
 ) -> None:
-    # A GuardError means a row of another advisor reached a handler, or the pool refused
-    # a dirty connection: a broken boundary, not a failed call. A database that does not
+    # A GuardError means a row of another advisor reached a handler, or its connection
+    # was not idle: a broken boundary, not a failed call. A database that does not
     # answer is the route's 503. Neither lets the turn go on.
     later = Handlers()
     client = ScriptedClient(
