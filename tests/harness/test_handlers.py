@@ -464,6 +464,30 @@ def test_the_citations_refuse_a_row_of_another_advisor() -> None:
         handlers.cited(conn, MINE, ["doc-a"])
 
 
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        ({queries.SEARCH_DOCUMENTS_ENGLISH: [(OTHER, "theirs", 0.9)]}, "foreign_row"),
+        ({queries.CITED_DOCUMENTS: [(OTHER, "doc-a", "t", "internal")]}, "foreign_row"),
+        ({queries.CITED_DOCUMENTS: [(MINE, "doc-a", "t", "trusted")]}, "unknown_trust"),
+        ({queries.CITED_SHEETS: [("sheet-1", "S", None)]}, "unknown_trust"),
+    ],
+    ids=["search-foreign-row", "cited-foreign-row", "cited-trust", "sheet-trust"],
+)
+def test_each_refusal_names_its_reason(answers: dict[str, Any], reason: str) -> None:
+    # M1 PR 17a-1: the reason is a reviewed word the span and the recording carry; the
+    # message beside it stays the fixed one.
+    conn = FakeConnection(answers)
+    with pytest.raises(GuardError) as refused:
+        if queries.SEARCH_DOCUMENTS_ENGLISH in answers:
+            handlers.search(conn, MINE, SearchClientDocs(query="x"), VECTOR, "m", "r")
+        else:
+            handlers.cited(conn, MINE, ["doc-a", "sheet-1"])
+    assert refused.value.reason == reason
+    fixed = handlers.FOREIGN_ROW if reason == "foreign_row" else handlers.UNKNOWN_TRUST
+    assert str(refused.value) == fixed
+
+
 def test_the_citation_statements_take_the_ids_bound() -> None:
     for statement in (queries.CITED_DOCUMENTS, queries.CITED_SHEETS):
         assert "= ANY(%s)" in statement and "%s" in statement.partition("ANY(")[2], statement

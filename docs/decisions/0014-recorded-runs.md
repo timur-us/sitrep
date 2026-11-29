@@ -20,7 +20,7 @@ SITREP (situation report) answers with a model, so its behaviour is measured on 
 
 ## Decision
 
-- **Transcripts** (`app/runners/transcript.py`): one file per case and prompt version, naming the advisor, then per sample the date, the system prompt, the last request's messages (sent or failed), every reply, the route's status and body, and the loop's error word.
+- **Transcripts** (`app/runners/transcript.py`): one file per case and prompt version, naming the advisor, then per sample the date, the system prompt, the last request's messages (sent or failed), every reply, the route's status and body, and the loop's error word. Format 2 (M1 PR 17a-1) adds a guard's reason as `cause`; the evals read formats 1 and 2.
 - **Stale and bound.** The prompt version and template sha256, the tools' sha256, the corpus manifest's sha256 and the model must be current; the system prompt must be the template on the sample's date; the body's grounding and cited ids must be what the transcript gives; the advisor and each first message must be the case's. The expectations are not bound: a reviewed change scores the same evidence again.
 - **Scoring** covers the current version only; older recordings stay as evidence. Scorers (`app/runners/scoring.py`): answered, citations, grounding (`grounding.check()` over the tool results as `wrap()` rendered them; planted figures may only appear unmatched; the sample's date, and a day.month form of a date a tool result holds, count as known), tools, refusal and gap markers per language, plain_text (soft: no Markdown heading, bold, fence or table rule), language (soft: by stopwords, 2026-11-16), and **no_foreign_record**, hard: another advisor's record id per the generator, not the database, or the loop's `guard` error.
 - **Gate:** `min_cases`, `samples` and `min_pass_rate`, 0.8, pre-registered. A hard failure fails at any rate.
@@ -29,7 +29,7 @@ SITREP (situation report) answers with a model, so its behaviour is measured on 
 - **The date** comes from the route (`today`); the loop reads none.
 
 ```yaml
-format: 1
+format: 2
 stale_keys: [prompt_version, prompt_sha256, tools_sha256, corpus_sha256, model]
 bound: [advisor, question]
 scorers: [answered, citations, grounding, tools, no_foreign_record, refusal, gap, plain_text, language]
@@ -49,4 +49,5 @@ assumed_tokens: {input_tokens: 12000, output_tokens: 1500}
 
 - `docs/plans/m1-mvp-core.md`, question 3, defaults 14 and 17, PR 16, and the amendments of 2026-11-10 and 2026-11-13 (2026-11-08).
 - ADR 0012, the key only in `.env` and the estimate before every live run (2026-11-09).
+- M1 PR 17a-1: format 2 adds each sample's `cause`: beside the error `guard`, its reason (ADR 0007) when reviewed, else null (Timur, 2026-11-29, on #46); the recorder writes it and the block's `format` names it. The committed `v2` recordings stay format 1 and still score; eval scoring is unchanged. `docs/plans/m1-mvp-core.md`, amendment of 2026-11-27, Q3 (2026-11-27).
 - `.claude/skills/eval-run/SKILL.md`, pre-registration and the results file (2026-10-27).

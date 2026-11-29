@@ -7,7 +7,7 @@ hold for pooled connections too. Only this module builds a pool
 (tests/test_import_allowlist.py).
 
 check() runs on every new connection and at every checkout, and closes the connection
-and raises unless all of these hold:
+and raises (GuardError "pool_check") unless all of these hold:
 - session and current user are the app role, with no SUPERUSER, BYPASSRLS or
   REPLICATION, and no role membership either way;
 - app.advisor_id is unset (NULL) or empty ('', what a transaction-local setting
@@ -23,10 +23,17 @@ and raises unless all of these hold:
   listened on, and no advisory lock is held.
 Other session state, such as prepared statements, is not checked. psycopg_pool puts a
 connection that fails its check back into the pool unless it is closed, so check()
-closes it first.
+closes it first. A request never sees that GuardError: psycopg_pool discards the
+connection and takes another, and the request ends in PoolTimeout (the M1 plan's F2).
+
+A GuardError names its reason, one word of GUARD_REASONS (M1 PR 17a-1), which the span
+and a recording carry: `foreign_row` and `unknown_trust` (app/harness/handlers.py) and
+`not_idle` (advisor_transaction() below) are the only ones a request can raise;
+`pool_check` is check()'s and `loader` owner_advisor_scope()'s.
 
 advisor_transaction() is the only way to act for an advisor. It takes a VerifiedAdvisor,
-which only app/auth/ issues, and nothing else; it checks out an idle connection, opens
+which only app/auth/ issues, and nothing else; it checks out an idle connection
+(GuardError "not_idle" otherwise), opens
 a real transaction, and sets the advisor with set_config(..., true): the id is a bound
 parameter, and the setting ends with the transaction. The row-level security policies
 of db/migrations/0002_tables_rls.sql read it. In the same statement it sets pgvector's
@@ -54,7 +61,7 @@ owner_advisor_scope() is the loader's advisor transaction (ADR 0010; the M1 plan
 question 2), and the second place that sets the advisor. The app role only reads, so the
 corpus is written by the owner, which FORCE binds to the advisor of the transaction like
 any other role. The helper takes a plain advisor id, since the loader has no login, and
-refuses before it writes anything unless all of these hold:
+refuses (GuardError "loader") before it writes anything unless all of these hold:
 - the id is one of the cast's advisors (app/config/branding.py);
 - the connection is idle, so the helper opens the transaction itself: one advisor per
   transaction, and a second call inside the first is refused;
@@ -96,10 +103,34 @@ CAST_ADVISORS = frozenset(person.id for person in branding.ADVISORS)
 # pgvector's iterative index scan, set in every advisor transaction (ADR 0013). relaxed_order
 # may return rows a little out of distance order; the search statements sort again.
 ITERATIVE_SCAN = "relaxed_order"
+# The reasons a GuardError names (M1 PR 17a-1), reviewed words: a row of another advisor,
+# a trust outside ADR 0010's two and a connection handed out inside a transaction, the
+# only ones a request can raise (a busy or exhausted pool is PoolTimeout, the error
+# "database"); the pool's check() and the loader's own raises, which a request never sees.
+GUARD_REASONS = frozenset({"foreign_row", "unknown_trust", "not_idle", "pool_check", "loader"})
 
 
 class GuardError(Exception):
-    """A connection the pool must not hand out. The message names rules, not values."""
+    """A broken boundary: a connection the pool must not hand out, a session the loader
+    must not write with, or a row a READ handler must not return. reason is one word of
+    GUARD_REASONS, which the span (error_cause) and a recording (cause) carry; every
+    raise in app/ names it as a literal (tests/test_guard_reasons.py). The message
+    beside it names rules, not values, and reaches neither.
+
+    reason is read through a property that gives a reviewed word or None: an unreviewed
+    value, or one written later, leaves a GuardError that still ends the request (it
+    fails closed) and names no cause."""
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(reason if message is None else message)
+        self._reason = reason
+
+    @property
+    def reason(self) -> str | None:
+        # getattr: an instance made without __init__ names no reason, and the property
+        # never raises inside an except block (review finding sec-3 of #46).
+        found = getattr(self, "_reason", None)
+        return found if type(found) is str and found in GUARD_REASONS else None
 
 
 HANDLE_COPY_REFUSED = "an AdvisorConnection cannot be copied: it ends with its block"
@@ -271,7 +302,7 @@ def check(conn: CheckedConnection) -> None:
         raise
     if found:
         conn.close()
-        raise GuardError("; ".join(found))
+        raise GuardError("pool_check", "; ".join(found))
 
 
 def make_pool(url: str, *, max_size: int = 4, timeout: float = 5.0) -> Pool:
@@ -300,7 +331,7 @@ def advisor_transaction(pool: Pool, advisor: VerifiedAdvisor) -> Iterator[Adviso
         )
     with pool.connection() as conn:
         if conn.info.transaction_status != TransactionStatus.IDLE:
-            raise GuardError("the connection is not idle")
+            raise GuardError("not_idle", "the connection is not idle")
         with conn.transaction():
             conn.execute(
                 "SELECT set_config('app.advisor_id', %s, true),"
@@ -348,9 +379,9 @@ def owner_session_problems(row: tuple[object, ...] | None) -> list[str]:
 def owner_advisor_scope(conn: CheckedConnection, advisor_id: str) -> Iterator[CheckedConnection]:
     """A transaction on conn in which the owner writes advisor_id's rows only (the loader's)."""
     if type(advisor_id) is not str or advisor_id not in CAST_ADVISORS:
-        raise GuardError("the advisor is not one of the cast's advisors")
+        raise GuardError("loader", "the advisor is not one of the cast's advisors")
     if conn.info.transaction_status != TransactionStatus.IDLE:
-        raise GuardError("the connection is not idle: one advisor per transaction")
+        raise GuardError("loader", "the connection is not idle: one advisor per transaction")
     with conn.transaction():
         row = conn.execute(
             "SELECT session_user, current_user, s.rolsuper OR s.rolbypassrls,"
@@ -366,6 +397,6 @@ def owner_advisor_scope(conn: CheckedConnection, advisor_id: str) -> Iterator[Ch
         ).fetchone()
         found = owner_session_problems(row)
         if found:
-            raise GuardError("; ".join(found))
+            raise GuardError("loader", "; ".join(found))
         conn.execute("SELECT set_config('app.advisor_id', %s, true)", (advisor_id,))
         yield conn

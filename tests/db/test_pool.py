@@ -498,11 +498,13 @@ def test_advisor_transaction_takes_an_idle_connection_only(settings: Settings) -
     with connect(settings.database_url, autocommit=True) as conn:
         conn.execute("BEGIN")
         with (
-            pytest.raises(session.GuardError, match="not idle"),
+            pytest.raises(session.GuardError, match="not idle") as refused,
             session.advisor_transaction(OneConnection(conn), issue(MINE.id)),
         ):
             pytest.fail("the advisor transaction ran inside another transaction")
         conn.execute("ROLLBACK")
+    # M1 PR 17a-1: the one reason of the three a request can raise that comes from here.
+    assert refused.value.reason == "not_idle"
 
 
 # check() itself (review finding test-7).
@@ -511,16 +513,20 @@ def test_advisor_transaction_takes_an_idle_connection_only(settings: Settings) -
 def test_check_closes_a_connection_that_is_not_idle(settings: Settings) -> None:
     conn = connect(settings.database_url, autocommit=True)
     conn.execute("BEGIN")
-    with pytest.raises(session.GuardError, match="not idle"):
+    with pytest.raises(session.GuardError, match="not idle") as refused:
         session.check(conn)
     assert conn.closed
+    # M1 PR 17a-1: the pool's own check, which a request never sees (psycopg_pool takes
+    # another connection), names its own reason, not the request's not_idle.
+    assert refused.value.reason == "pool_check"
 
 
 def test_check_closes_a_rejected_connection() -> None:
     conn = connect(loopback_database_url(SUPERUSER), autocommit=True)
-    with pytest.raises(session.GuardError, match=f"current_user {SUPERUSER}"):
+    with pytest.raises(session.GuardError, match=f"current_user {SUPERUSER}") as refused:
         session.check(conn)
     assert conn.closed
+    assert refused.value.reason == "pool_check"
 
 
 def test_check_closes_the_connection_when_its_query_fails(

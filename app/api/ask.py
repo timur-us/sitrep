@@ -48,7 +48,9 @@ A LoopError maps to STATUS by its kind, with one fixed body each: 502 for a fail
 call, 503 for the database, 500 for every other kind. A GuardError or a lost database in
 the route's own transactions (steps 6 and 8) ends the request the same way, and the
 route names the kind on the span as the loop does, so M2's alarm on a broken boundary
-sees every one (review finding sec-1). The cost is an exact decimal string; trace_id is
+sees every one (review finding sec-1); a GuardError's reason goes beside it as the error
+cause, as the loop puts it (`not_idle` in step 6; `foreign_row`, `unknown_trust` or
+`not_idle` in step 8; M1 PR 17a-1). The cost is an exact decimal string; trace_id is
 the request span's, always set under create_app(). Nothing is logged here.
 
 The rate limit and the lazy builds keep state between requests without a lock: they run
@@ -295,12 +297,16 @@ async def services(request: Request) -> tuple[ModelClient, Embedder]:
     return client, embedder
 
 
-def _failed(kind: str) -> HTTPException:
+def _failed(kind: str, cause: str | None = None) -> HTTPException:
     """The fixed answer for a LoopError's kind, named on the request's span as the loop
-    names its own (a reviewed word: tracing.LOOP's error key)."""
+    names its own (a reviewed word: tracing.LOOP's error key). cause, a guard's reason
+    (a reviewed word of session.GUARD_REASONS), goes under the error cause key; without
+    one the key is left as the loop set it (M1 PR 17a-1)."""
     span = trace.get_current_span()
     if span.is_recording():
         span.set_attribute(tracing.LOOP["error"], kind)
+        if cause is not None:
+            span.set_attribute(tracing.LOOP["error_cause"], cause)
     status, detail = STATUS[kind]
     return HTTPException(status_code=status, detail=detail)
 
@@ -317,15 +323,16 @@ def post_ask(
     pool = request.app.state.pool
     client, embedder = found
     failure: str | None = None
+    cause: str | None = None
     try:
         with advisor_transaction(pool, advisor) as conn:
             conn.execute("SELECT 1")
     except psycopg.OperationalError:  # PoolTimeout and PoolClosed too
         failure = "database"
-    except GuardError:
-        failure = "guard"
+    except GuardError as error:
+        failure, cause = "guard", error.reason
     if failure is not None:
-        raise _failed(failure)
+        raise _failed(failure, cause)
     try:
         result = loop.run(
             advisor,
@@ -344,10 +351,10 @@ def post_ask(
         citations = cited_records(pool, advisor, result.citations)
     except psycopg.OperationalError:
         failure = "database"
-    except GuardError:
-        failure = "guard"
+    except GuardError as error:
+        failure, cause = "guard", error.reason
     if failure is not None:
-        raise _failed(failure)
+        raise _failed(failure, cause)
     report = result.grounding
     return JSONResponse(
         {

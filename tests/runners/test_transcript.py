@@ -1,4 +1,5 @@
-"""The recording format and the stale check (M1 PR 16, ADR 0014)."""
+"""The recording format and the stale check (M1 PR 16, ADR 0014); format 2, with the
+guard's reason as each sample's cause (M1 PR 17a-1)."""
 
 from __future__ import annotations
 
@@ -8,14 +9,17 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace import ReadableSpan
 from recorded_runs import DEMO_NOTE, SEARCH, TODAY, hits, recording, sample
 
 from app.config.corpus import MANIFEST_SHA256
 from app.config.settings import DEFAULT_MODEL
+from app.db.session import GUARD_REASONS
 from app.harness import grounding, loop
 from app.harness.context import Provenance, Untrusted, wrap
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
-from app.runners import transcript
+from app.observability import tracing
+from app.runners import live, transcript
 
 
 def good() -> dict[str, Any]:
@@ -67,10 +71,131 @@ def test_a_system_prompt_of_another_day_or_text_is_stale() -> None:
     ]
 
 
+def as_format(planted: dict[str, Any], number: int, cause: Any = None) -> dict[str, Any]:
+    """planted in format number: 2 gives every sample a cause, 1 takes it away."""
+    changed = copy.deepcopy(planted) | {"format": number}
+    for item in changed["samples"]:
+        item.pop("cause", None)
+        if number == 2:
+            item["cause"] = cause
+    return changed
+
+
+# Format 2 (M1 PR 17a-1): each sample names the guard's reason as `cause`, a word of
+# ERROR_KIND's form or null. The recorder writes format 2; the eval suite reads both, so
+# the committed v2 recordings, format 1, still score.
+
+
+def test_the_recorder_writes_format_2() -> None:
+    assert transcript.FORMAT == 2
+
+
+@pytest.mark.parametrize("cause", [None, *sorted(GUARD_REASONS)])
+def test_format_2_with_a_cause_or_none_is_accepted(cause: str | None) -> None:
+    planted = as_format(good(), 2, cause)
+    if cause is not None:
+        for item in planted["samples"]:
+            item.update(error="guard")
+    assert transcript.check(planted, "a", 2) == []
+
+
+def test_format_1_without_a_cause_is_still_accepted() -> None:
+    assert transcript.check(as_format(good(), 1), "a", 2) == []
+
+
+def test_format_2_without_a_cause_is_refused() -> None:
+    planted = as_format(good(), 2)
+    del planted["samples"][1]["cause"]
+    assert transcript.check(planted, "a", 2) == [
+        (
+            "$.samples[1]: keys are not exactly"
+            " ['cause', 'date', 'error', 'messages', 'replies', 'response', 'system']"
+        )
+    ]
+
+
+def test_format_1_with_a_cause_is_refused() -> None:
+    planted = as_format(good(), 1)
+    planted["samples"][0]["cause"] = None
+    assert transcript.check(planted, "a", 2) == [
+        (
+            "$.samples[0]: keys are not exactly"
+            " ['date', 'error', 'messages', 'replies', 'response', 'system']"
+        )
+    ]
+
+
+CAUSE_REFUSED = "$.samples[0].cause: not a guard's reason beside the error guard, or null"
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        7,
+        "Foreign_Row",
+        "status.400",
+        "a row of another advisor",
+        "",
+        ["foreign_row"],
+        "timeout",
+        "connection",
+        "other",
+    ],
+    ids=["int", "case", "dotted", "text", "empty", "list", "timeout", "connection", "other"],
+)
+def test_a_cause_that_is_not_a_guard_reason_is_refused(cause: object) -> None:
+    # Timur, 2026-11-29, on #46: a cause is a guard's reason, nothing else; a model
+    # call's one-word cause (timeout, connection) included.
+    planted = as_format(good(), 2)
+    planted["samples"][0].update(error="guard", cause=cause)
+    assert transcript.check(planted, "a", 2) == [CAUSE_REFUSED]
+
+
+@pytest.mark.parametrize("error", [None, "model_call", "internal", "database"])
+def test_a_reason_without_the_error_guard_is_refused(error: str | None) -> None:
+    # Review findings test-2 and sec-2 of #46: the cause is tied to the error.
+    planted = as_format(good(), 2)
+    planted["samples"][0].update(error=error, cause="foreign_row")
+    assert transcript.check(planted, "a", 2) == [CAUSE_REFUSED]
+
+
+@pytest.mark.parametrize(
+    ("error", "cause", "kept"),
+    [
+        ("guard", "foreign_row", "foreign_row"),
+        ("guard", "pool_check", "pool_check"),
+        ("guard", "other", None),
+        ("guard", None, None),
+        ("model_call", "timeout", None),
+        ("model_call", "connection", None),
+        ("model_call", "status.529", None),
+        ("internal", "RuntimeError", None),
+        ("model_call", "not_idle", None),
+    ],
+)
+def test_the_recorder_keeps_a_guards_reason_only(
+    error: str, cause: str | None, kept: str | None
+) -> None:
+    # live.LoopErrors reads the request's span: beside "guard" a reviewed reason, and
+    # nothing for any other error, whatever word its cause is.
+    attributes = {tracing.LOOP["error"]: error}
+    if cause is not None:
+        attributes[tracing.LOOP["error_cause"]] = cause
+    errors = live.LoopErrors()
+    errors.on_end(ReadableSpan(name="POST /api/ask", attributes=attributes))
+    assert (errors.kind, errors.cause) == (error, kept)
+
+
+@pytest.mark.parametrize("number", [0, 3, "2", None, True, [1], {}, 2.0])
+def test_another_format_is_refused(number: object) -> None:
+    planted = good() | {"format": number}
+    assert transcript.check(planted, "a", 2) == ["$.format: not one of [1, 2]"]
+
+
 @pytest.mark.parametrize(
     ("change", "needle"),
     [
-        (lambda r: r.update(format=2), "$.format: not 1"),
+        (lambda r: r.update(format=3), "$.format: not one of [1, 2]"),
         (lambda r: r.update(case_id="b"), "$.case_id: not the file's case"),
         (lambda r: r["samples"].pop(), "$.samples: not a list of 2"),
         (lambda r: r.update(extra=1), "$: keys are not exactly"),

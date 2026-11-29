@@ -35,16 +35,16 @@ cites (M1 PR 12; trust: M1 PR 12b, Timur's answer 2 on #35): one more advisor
 transaction after the loop, for the ids a tool returned. The trust is the row's own
 generated column, never inferred from its kind, origin or id, read with the title in one
 statement (one snapshot) rather than carried from the search hit (M2 may carry both in
-the provenance); a value outside ADR 0010's
-two (TRUST) means the schema changed under the route, and is refused (GuardError), never
-passed on.
+the provenance); a value outside ADR 0010's two (TRUST) means the schema changed under
+the route, and is refused (GuardError "unknown_trust"), never passed on.
 
 ToolFailed's kinds in TOOL_FAILURES reach the model as they are (the loop gives every
-other failure a fixed "tool_failed"); a GuardError ends the request (M1 PR 12).
+other failure a fixed "tool_failed"); a GuardError ends the request (M1 PR 12), its
+reason on the span and in a recording (M1 PR 17a-1).
 
 Every row of an advisor-scoped table carries its advisor_id, and the handlers refuse a
-row of another advisor (GuardError) rather than return it: row-level security is the
-boundary, this is a second line behind it. Trust is provenance, never permission: every
+row of another advisor (GuardError "foreign_row") rather than return it: row-level
+security is the boundary, this is a second line behind it. Trust is provenance, never permission: every
 result is Untrusted (CLAUDE.md rule 9). The handlers log nothing.
 """
 
@@ -110,7 +110,7 @@ class Cited:
 def _trusted(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """rows, refused unless each one's last column, its trust, is one of TRUST."""
     if any(row[-1] not in TRUST for row in rows):
-        raise GuardError(UNKNOWN_TRUST)
+        raise GuardError("unknown_trust", UNKNOWN_TRUST)
     return rows
 
 
@@ -164,7 +164,7 @@ def vector_text(values: Sequence[float]) -> str:
 def _own(advisor_id: str, rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """rows, refused unless each one's first column, its advisor_id, is advisor_id's."""
     if any(row[0] != advisor_id for row in rows):
-        raise GuardError(FOREIGN_ROW)
+        raise GuardError("foreign_row", FOREIGN_ROW)
     return rows
 
 
