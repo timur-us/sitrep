@@ -1274,8 +1274,8 @@ def guarded_run(error: GuardError) -> Callable[[], None]:
 @pytest.mark.parametrize("reason", sorted(GUARD_REASONS))
 def test_a_guard_names_its_reason_on_the_span(traced: Traced, reason: str) -> None:
     # M1 PR 17a-1: the error stays "guard"; its cause is the reason, a reviewed word, so
-    # the red team can tell a row of another advisor from a busy connection. The message
-    # beside it reaches no attribute.
+    # the red team can tell a row of another advisor from a connection handed out inside
+    # a transaction. The message beside it reaches no attribute.
     attributes = traced(guarded_run(GuardError(reason, f"a rule {CANARY}")))
     assert (attributes[key("loop.error")], attributes[key("loop.error_cause")]) == (
         "guard",

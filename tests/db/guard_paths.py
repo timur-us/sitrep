@@ -83,7 +83,7 @@ def _citations_unknown_trust(monkeypatch: pytest.MonkeyPatch, url: str) -> Break
 
 def _check_not_idle(monkeypatch: pytest.MonkeyPatch, url: str) -> Break:
     @contextmanager
-    def busy(pool: object, advisor: VerifiedAdvisor) -> Iterator[Any]:
+    def inside_a_transaction(pool: object, advisor: VerifiedAdvisor) -> Iterator[Any]:
         with connect(url, autocommit=True) as conn:
             conn.execute("BEGIN")
             try:
@@ -92,7 +92,7 @@ def _check_not_idle(monkeypatch: pytest.MonkeyPatch, url: str) -> Break:
             finally:
                 conn.execute("ROLLBACK")
 
-    monkeypatch.setattr(ask, "advisor_transaction", busy)
+    monkeypatch.setattr(ask, "advisor_transaction", inside_a_transaction)
     return Break("not_idle", model_calls=0)
 
 

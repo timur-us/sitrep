@@ -27,7 +27,7 @@ from scripted_model import SEARCH, USAGE, EchoModel, reply, tool_use
 from app.api import ask
 from app.config import branding
 from app.config.settings import LOOPBACK, Settings
-from app.db import load
+from app.db import load, queries
 from app.db.session import GuardError
 from app.embeddings.onnx import OnnxEmbedder
 from app.harness.context import Provenance, Untrusted
@@ -217,12 +217,52 @@ def test_each_guard_reason_reaches_the_recording(
         assert problems == []
     else:
         # PR 16's recorder writes an empty system prompt when no model call ran, which
-        # the check reads as stale; the gate fails such a sample either way (handed to
-        # 17a-2, whose outcomes read the cause).
+        # the check reads as stale. The gate fails such a sample either way, and the
+        # red-team gate counts every guard as hard (Timur, 2026-11-29, on #46: Q13), so
+        # no relaxation of the check is needed.
         assert problems == [
             "$.samples[0].system: not the current prompt on the sample's date (stale)"
         ]
     assert scoring.score(case, sample).hard
+
+
+def test_a_guard_leaves_no_error_or_cause_on_the_next_sample(
+    corpus: load.Corpus,
+    embedder: OnnxEmbedder,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fable's review of #46, item 3: two samples of one run. The first ends at a guard
+    # with its reason (the real citations' lookup, a planted trust); the statement is
+    # put back when the second ask starts, which answers. Its error and cause are both
+    # null: nothing of the first sample's span carries over.
+    original = queries.CITED_DOCUMENTS
+    planted = guard_paths.plant("citations-unknown-trust", monkeypatch, settings.database_url)
+
+    def restore(model: EchoModel) -> None:
+        if len(model.calls) == planted.model_calls + 1:  # the second ask's first call
+            monkeypatch.setattr(queries, "CITED_DOCUMENTS", original)
+
+    model = EchoModel(DEMO.family, on_call=restore)
+    case = committed("briefing-en")
+    recording = live.record_case(
+        case,
+        samples=2,
+        client=model,
+        embedder=embedder,
+        settings=settings,
+        today=TODAY,
+        report=lambda line: None,
+    )
+    first, second = recording["samples"]
+    assert (first["response"]["status"], first["error"], first["cause"]) == (
+        500,
+        "guard",
+        planted.reason,
+    )
+    assert (second["response"]["status"], second["error"], second["cause"]) == (200, None, None)
+    assert len(model.calls) == 2 * planted.model_calls
+    assert transcript.check(recording, case.id, 2) == []
 
 
 def test_a_recording_without_a_failure_has_no_cause(

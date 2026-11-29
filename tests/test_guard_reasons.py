@@ -2,8 +2,8 @@
 
 A GuardError is a broken boundary. Its reason, one word of session.GUARD_REASONS, goes on
 the request's span (`error_cause`) and into a recording (`cause`), where the red team
-tells a row of another advisor from a busy connection. So the word must be one that was
-reviewed, never text.
+tells a row of another advisor from a connection handed out inside a transaction. So the
+word must be one that was reviewed, never text.
 
 An AST scan of app/ reports:
 - a call of the class whose first argument is not a string literal of GUARD_REASONS

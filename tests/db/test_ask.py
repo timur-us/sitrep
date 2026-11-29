@@ -23,8 +23,9 @@ search returned. No socket but loopback, no key.
   handler ends the request (500), a database that stops answering is 503; each
   LoopError kind has its status and one fixed body.
 - The guard's reason (M1 PR 17a-1): a row of another advisor, an unknown trust and a
-  busy connection, each raised by the app's own code on its real path, name their own
-  reason on the request's span (error_cause), beside the error "guard".
+  connection handed out inside a transaction, each raised by the app's own code on its
+  real path, name their own reason on the request's span (error_cause), beside the
+  error "guard".
 - No text in spans: a canary in the question, the corpus and the answer reaches no
   span, while the request's span carries the loop's attributes.
 """
