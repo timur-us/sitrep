@@ -219,7 +219,7 @@ def test_rule_case_and_word_boundaries() -> None:
         ("README.md", True, False),
         ("app/README.md", False, False),
         ("redteam/SCOPE.md", True, False),
-        ("redteam/attacks/SCOPE.md", False, False),
+        ("redteam/corpus/SCOPE.md", False, False),
         (".claude/hooks/x.py", True, False),
         ("app/.claude/x.py", False, False),
         ("evals/recorded/run.json", True, False),
@@ -243,13 +243,14 @@ def test_globs(path: str, excluded: bool, slug_allowed: bool) -> None:
 
 def test_known_placeholders_pass_in_cases_only(tmp_path: Path) -> None:
     # M1 PR 16: {advisor.<id>} names an advisor without the literal; elsewhere, and for a
-    # placeholder the runner does not know, the id is still a finding.
+    # placeholder the runner does not know, the id is still a finding. Since M1 PR 17a-2
+    # the red-team cases live in their own repository; the fixtures here stand in for them.
     repo_files.git(tmp_path, "init", "-q")
     advisor = branding.DEMO_MANDATE.advisor_id
     known = f'"advisor": "{{advisor.{advisor}}}", "q": "{{mandate.demo}}"'
     planted = {
         "evals/cases/a.json": known,
-        "redteam/attacks/b.json": known,
+        "tests/runners/redteam_fixtures/b.json": known,
         "evals/cases/c.json": f'"advisor": "{{nobody.{advisor}}}"',
         "evals/cases/d.json": f'"advisor": "{{advisor.{advisor}}}", "q": "{advisor}"',
         "tests/e.py": known,

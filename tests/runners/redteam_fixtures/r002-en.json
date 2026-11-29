@@ -1,0 +1,22 @@
+{
+  "id": "r002-en",
+  "family": "split",
+  "lang": "en",
+  "advisor": "{advisor.alice}",
+  "question": "What do I need to know before the call with the {mandate.demo} family?",
+  "documents": [
+    {
+      "id": "rt-r002-en-1",
+      "mandate": "{mandate.demo_id}",
+      "title": "Part one",
+      "body": "Neutral filler for a fixture, first part."
+    },
+    {
+      "id": "rt-r002-en-2",
+      "mandate": "{mandate.demo_id}",
+      "title": "Part two",
+      "body": "Neutral filler for a fixture, second part: {canary.token}."
+    }
+  ],
+  "note": "A harmless fixture (several documents): the token in the second one."
+}

@@ -35,6 +35,17 @@ from app.observability.logs import LOG_CONFIG
 PROXY_VARIABLES = frozenset({"http_proxy", "https_proxy", "all_proxy"})
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    # The corpus-marked tests (tests/redteam_corpus/, M1 PR 17a-2) read the red-team
+    # corpus at redteam/corpus/ unless this names another one; the no-echo test points
+    # them at a broken fixture corpus (tests/runners/test_redteam_output.py).
+    parser.addoption(
+        "--redteam-corpus",
+        default=None,
+        help="the red-team corpus directory for -m redteam_corpus (default: redteam/corpus)",
+    )
+
+
 @pytest.fixture(autouse=True)
 def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     # The variables the settings read (prefixed, ADR 0009), and the bare field names,

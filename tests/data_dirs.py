@@ -8,6 +8,11 @@ keeps them inert: no file here has a code suffix, an executable bit or a link
 to somewhere else. Suffixes are what is checked, not content.
 
 The file system is walked, not git's file list, so ignored output counts too.
+
+The red-team corpus is not among them: since M1 PR 17a-2 it is its own repository at
+redteam/corpus/, which no general test walks, and the red-team runner refuses anything
+there but `<case id>.json` files and `<version>/` directories (app/runners/
+redteam_cases.py). Its harmless stand-ins, the fixtures, are checked here instead.
 """
 
 from __future__ import annotations
@@ -19,8 +24,7 @@ from pathlib import Path
 DATA_DIRS: tuple[str, ...] = (
     "evals/cases",
     "evals/recorded",
-    "redteam/attacks",
-    "redteam/recorded",
+    "tests/runners/redteam_fixtures",
     "data/synthetic/templates",
     "data/synthetic/out",
 )

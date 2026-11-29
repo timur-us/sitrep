@@ -4,6 +4,11 @@ Six jobs run on every pull request and on every push to main. Each one is a pinn
 checkout, the exact uv, and one make target, so a gate runs the same way locally.
 The workflow holds no secret, no cloud login and no write permission, and no step can
 be skipped or allowed to fail. The required checks in the ruleset are the job ids.
+
+Since M1 PR 17a-2 exactly one job checks out the red-team corpus, the repository
+mounted at redteam/corpus/: `redteam`, with `submodules: true` (never `recursive`) and
+no persisted credentials. Until Timur adds the gitlink (17b) the checkout fetches
+nothing more.
 """
 
 from __future__ import annotations
@@ -58,6 +63,9 @@ BANNED_TEXT = (
     "workflow_run",
     "issue_comment",
 )
+# The one job that checks out the red-team corpus (M1 PR 17a-2, G8), and the key it uses.
+CORPUS_JOB = "redteam"
+CORPUS_KEY = "submodules"
 BANNED_KEY = re.compile(r".*_KEY|.*_TOKEN|.*SECRET.*|ANTHROPIC.*", re.IGNORECASE)
 # The only container ever allowed, and only on web-test: the fallback for a Chromium
 # that cannot start on the runner (plan, PR 4).
@@ -110,9 +118,11 @@ def _step_problems(job: str, steps: Any, uv_version: str) -> list[str]:
         extra = set(step) - STEP_KEYS
         if extra:
             problems.append(f"{job}: step keys {sorted(extra)}")
-    want_checkout = {"persist-credentials": False}
+    want_checkout: dict[str, Any] = {"persist-credentials": False}
     if job == "lint-test":
         want_checkout["fetch-depth"] = 0  # the secret scan reads the branch's commits
+    if job == CORPUS_JOB:
+        want_checkout[CORPUS_KEY] = True  # the corpus, and nothing below it
     if PINNED.fullmatch(str(checkout.get("uses", ""))) is None or not str(
         checkout.get("uses")
     ).startswith("actions/checkout@"):
@@ -203,6 +213,31 @@ def test_workflow() -> None:
     assert len(re.findall(r"uses:\s*\S+@[0-9a-f]{40}\s+#", raw)) == 12, raw
 
 
+def corpus_checkouts(workflow: dict[str, Any]) -> dict[str, Any]:
+    """Job id -> its checkout's value for the corpus key, for every job that sets one."""
+    found = {}
+    for name, job in (workflow.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout@"):
+                options = step.get("with") or {}
+                if CORPUS_KEY in options:
+                    found[name] = options[CORPUS_KEY]
+    return found
+
+
+def test_exactly_one_job_checks_out_the_corpus() -> None:
+    workflow, _ = _real()
+    assert corpus_checkouts(workflow) == {CORPUS_JOB: True}
+
+
+def test_planted_corpus_checkouts_are_caught() -> None:
+    for job in ("lint-test", "evals", "web-test"):
+        found = corpus_checkouts(_mutate(("jobs", job, "steps", 0, "with", CORPUS_KEY), True))
+        assert set(found) == {job, CORPUS_JOB}, found
+    recursive = _mutate(("jobs", CORPUS_JOB, "steps", 0, "with", CORPUS_KEY), "recursive")
+    assert corpus_checkouts(recursive) == {CORPUS_JOB: "recursive"}
+
+
 def test_check_names_are_the_job_ids() -> None:
     # A job without `name:` reports its id as the check name, which the ruleset requires.
     workflow, _ = _real()
@@ -279,6 +314,11 @@ PLANTED = [
     ((*LINT, "container"), f"{PLAYWRIGHT_REPO}:v{PLAYWRIGHT}-noble{DIGEST}", "allowed fallback"),
     (("jobs", "deploy"), {"runs-on": "ubuntu-24.04"}, "jobs"),
     (("jobs", "redteam"), DELETE, "jobs"),
+    # M1 PR 17a-2: the corpus in the redteam job only, plainly, without credentials.
+    ((*LINT, "steps", 0, "with", CORPUS_KEY), True, "checkout with"),
+    (("jobs", CORPUS_JOB, "steps", 0, "with", CORPUS_KEY), "recursive", "checkout with"),
+    (("jobs", CORPUS_JOB, "steps", 0, "with", CORPUS_KEY), DELETE, "checkout with"),
+    (("jobs", CORPUS_JOB, "steps", 0, "with", "persist-credentials"), True, "checkout with"),
 ]
 
 

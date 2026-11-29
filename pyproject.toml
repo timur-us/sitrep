@@ -77,3 +77,9 @@ addopts = [
     "--disable-socket",
     "--allow-hosts=127.0.0.1,::1",
 ]
+# The corpus-marked tests (tests/redteam_corpus/, M1 PR 17a-2) read the red-team corpus,
+# its own repository at redteam/corpus/, and skip while it is absent. `make redteam` runs
+# them after the gate; CI's redteam job is the only place they meet the real corpus.
+markers = [
+    "redteam_corpus: needs the red-team corpus at redteam/corpus/ (or --redteam-corpus); skips without it",
+]

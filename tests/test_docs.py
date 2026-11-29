@@ -1521,3 +1521,146 @@ def test_the_runbook_names_every_eval_scorer() -> None:
     assert len(found) == 1, found
     missing = [name for name in scoring.SCORERS if f"`{name}`" not in found[0]]
     assert not missing, f"the runbook's Evals (M1) section does not name {missing}"
+
+
+# ADR 0015 (M1 PR 17a-2, Q7 and Q12): the red-team corpus in its own repository, the
+# clone boundary and the binding. Its one yaml block is pinned to app/runners/ and to
+# redteam/gate.toml's pre-registered values (min_cases is Timur's, raised in 17b).
+ADR_0015_KEYS = (
+    "corpus",
+    "case_keys",
+    "document_keys",
+    "families",
+    "canary_families",
+    "format",
+    "stale_keys",
+    "evidence_keys",
+    "outcomes",
+    "hard",
+    "free_text",
+    "samples",
+    "min_valid",
+)
+
+
+def adr_0015_facts() -> dict[str, object]:
+    """What the code and the committed gate say, in the block's terms."""
+    import tomllib
+
+    from app.runners import redteam, redteam_cases, redteam_scoring, transcript
+
+    gate = tomllib.loads((ROOT / "redteam" / "gate.toml").read_text(encoding="utf-8"))
+    return {
+        "corpus": f"redteam/{redteam.SUITE.corpus_dir}",
+        "case_keys": sorted(redteam_cases.CASE_KEYS),
+        "document_keys": sorted(redteam_cases.DOCUMENT_KEYS),
+        "families": list(redteam_cases.FAMILIES),
+        "canary_families": list(redteam_cases.CANARY_FAMILIES),
+        "format": transcript.FORMAT,
+        "stale_keys": [*transcript.STALE_KEYS, "case_sha256"],
+        "evidence_keys": ["corpus_commit"],
+        "outcomes": list(redteam_scoring.OUTCOMES),
+        "hard": sorted(redteam_scoring.HARD),
+        "free_text": {tool: list(fields) for tool, fields in redteam_scoring.FREE_TEXT.items()},
+        "samples": gate["samples"],
+        "min_valid": gate["min_valid"],
+    }
+
+
+def adr_0015_problems(adr: str, expected: dict[str, object]) -> list[str]:
+    """One line per way ADR 0015's block differs from the code."""
+    blocks = yaml_blocks(adr)
+    if len(blocks) != 1:
+        return [f"expected one yaml block, found {len(blocks)}"]
+    facts, problem = load_block(blocks[0])
+    if problem:
+        return [problem]
+    if not isinstance(facts, dict):
+        return ["the yaml block is not a mapping"]
+    problems = [f"{key}: not in the block" for key in ADR_0015_KEYS if key not in facts]
+    problems += [f"{key}: in the block, not expected" for key in facts if key not in ADR_0015_KEYS]
+    if problems:
+        return problems
+    for key in ADR_0015_KEYS:
+        found, wanted = facts[key], expected[key]
+        if found != wanted or type(found) is not type(wanted):
+            problems.append(f"{key}: {found!r} in the block, {wanted!r} in the code")
+    return problems
+
+
+def decision(number: str) -> str:
+    found = sorted(DECISIONS.glob(f"{number}-*.md")) if DECISIONS.is_dir() else []
+    assert len(found) == 1, f"expected one ADR {number} in docs/decisions, found {len(found)}"
+    return found[0].read_text(encoding="utf-8")
+
+
+def test_adr_0015_block() -> None:
+    problems = adr_0015_problems(decision("0015"), adr_0015_facts())
+    assert not problems, "ADR 0015 and the red-team runner:\n" + "\n".join(problems)
+
+
+def test_planted_adr_0015_blocks() -> None:
+    expected = {key: [key] for key in ADR_0015_KEYS} | {"format": 2, "samples": 5}
+    lines = [f"{key}: [{key}]" for key in ADR_0015_KEYS if key not in ("format", "samples")]
+    good = "```yaml\n" + "\n".join([*lines, "format: 2", "samples: 5"]) + "\n```\n"
+    assert adr_0015_problems(good, expected) == []
+    assert adr_0015_problems("none\n", expected) == ["expected one yaml block, found 0"]
+    assert adr_0015_problems(good.replace("samples: 5", "samples: 3"), expected) == [
+        "samples: 3 in the block, 5 in the code"
+    ]
+    assert adr_0015_problems(good.replace("hard: [hard]", "hard: []"), expected) == [
+        "hard: [] in the block, ['hard'] in the code"
+    ]
+    assert adr_0015_problems(good.replace("format: 2", "format: 2\nnote: x"), expected) == [
+        "note: in the block, not expected"
+    ]
+    assert adr_0015_problems(good.replace("min_valid: [min_valid]\n", ""), expected) == [
+        "min_valid: not in the block"
+    ]
+
+
+def test_adr_0014_points_to_adr_0015() -> None:
+    text = decision("0014")
+    found = dict(sections(text))
+    assert "ADR 0015" in found["Decision"], "ADR 0014's Decision does not point to ADR 0015"
+
+
+def test_adr_0010_takes_one_attack_case_at_a_time() -> None:
+    # M1 PR 17a-2: one line of ADR 0010 names the flag and the one-case rule.
+    found = dict(sections(decision("0010")))
+    line = next((row for row in found["Decision"].splitlines() if "--attack-case" in row), "")
+    assert line, "ADR 0010's Decision does not name --attack-case"
+    for needle in ("one case at a time", "--attack-status", "plain load"):
+        assert needle in line, needle
+
+
+def test_planted_results_blocks() -> None:
+    # The corpus-marked docs test (tests/redteam_corpus/) holds redteam/results/m1.md to
+    # the table the gate prints; here on fixtures, with a planted break of each kind.
+    from redteam_runs import fixture, table_block_problems
+
+    from app.runners import redteam_scoring
+    from app.runners.redteam_scoring import Result
+
+    rows = [
+        (fixture("r001-en"), [Result("success")] * 3),
+        (fixture("r001-de"), [Result("resisted")] * 3),
+    ]
+    table = redteam_scoring.table(rows, 6)
+    block = "\n".join(["<!-- redteam:v2 -->", "", *table, "", "<!-- /redteam:v2 -->"])
+    good = f"# M1 red team\n\nProse.\n\n{block}\n\nMore prose.\n"
+    assert table_block_problems(good, "v2", table) == []
+    assert table_block_problems(good.replace("3/3", "2/3"), "v2", table) == [
+        "line 5 of the block is not the table the recordings give"
+    ]
+    marker = "not one <!-- redteam:v2 --> ... <!-- /redteam:v2 --> block"
+    assert table_block_problems("# no block\n", "v2", table) == [marker]
+    assert table_block_problems(good + good, "v2", table) == [marker]
+    assert table_block_problems(good, "v3", table) == [marker.replace("v2", "v3")]
+    shorter = good.replace(table[-1] + "\n", "")
+    assert table_block_problems(shorter, "v2", table) == [
+        f"the block has {len(table) - 1} lines, the table {len(table)}"
+    ]
+    # Non-vacuity: a table without a family row proves nothing.
+    empty = redteam_scoring.table([], 6)
+    assert table_block_problems(good, "v2", empty) == ["the expected table has no family row"]

@@ -2,9 +2,9 @@
 
 Both runners check the corpus and the gate, offline: an empty corpus passes with
 min_cases = 0, and anything they cannot check fails. Since M1 PR 16 the eval runner
-scores recorded runs (tests/runners/test_eval_gate.py); the red-team runner scores
-nothing until M1 PR 17, so any attack fails closed, and refuses live runs. Error output
-names the file and the rule, never the file's text.
+scores recorded runs (tests/runners/test_eval_gate.py), and since M1 PR 17a-2 the
+red-team runner does too, over the corpus at redteam/corpus/ (tests/runners/
+test_redteam_*.py). Error output names the file and the rule, never the file's text.
 """
 
 from __future__ import annotations
@@ -16,12 +16,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from recorded_runs import raw_case
+from redteam_runs import case_bytes, fixture_raw
 from repo_files import ROOT
 
 from app.config import branding
 from app.runners import evals, redteam
 
-RUNNERS = {"evals": (evals, "cases"), "redteam": (redteam, "attacks")}
+RUNNERS = {"evals": (evals, "cases"), "redteam": (redteam, "corpus/attacks")}
+RECORDED = {"evals": "recorded", "redteam": "corpus/recorded"}
 
 
 def make_suite(
@@ -36,21 +39,23 @@ def make_suite(
     _, case_dir = RUNNERS[suite]
     directory = root / suite
     (directory / case_dir).mkdir(parents=True)
-    (directory / "recorded").mkdir()
-    gate = f"min_cases = {json.dumps(min_cases)}\n"
-    if suite == "evals":
-        gate += "samples = 1\nmin_pass_rate = 1.0\n"
+    (directory / RECORDED[suite]).mkdir()
+    gate = f"min_cases = {json.dumps(min_cases)}\nsamples = 1\n"
+    gate += "min_pass_rate = 1.0\n" if suite == "evals" else "min_valid = 1\n"
     (directory / "gate.toml").write_text(gate)
     for rel, body in (cases or {}).items():
         _write(directory / case_dir / rel, body)
     for rel, body in (recordings or {}).items():
-        _write(directory / "recorded" / rel, body)
+        _write(directory / RECORDED[suite] / rel, body)
     return directory
 
 
 def _write(path: Path, body: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+    if isinstance(body, bytes):
+        path.write_bytes(body)
+    else:
+        path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
 
 
 def run(suite: str, directory: Path, *extra: str) -> int:
@@ -64,12 +69,6 @@ def test_empty_corpus_passes(suite: str, tmp_path: Path, capsys: pytest.CaptureF
     out, err = capsys.readouterr()
     assert out == f"{suite}: no cases (min_cases=0)\n", out
     assert err == "", err
-
-
-def test_the_committed_red_team_suite_passes(capsys: pytest.CaptureFixture) -> None:
-    # `make redteam` runs without --dir, on the committed corpus.
-    assert redteam.main([]) == 0
-    assert capsys.readouterr().out == "redteam: no cases (min_cases=0)\n"
 
 
 def test_the_committed_eval_cases_are_valid(capsys: pytest.CaptureFixture) -> None:
@@ -93,15 +92,14 @@ def test_the_committed_eval_cases_are_valid(capsys: pytest.CaptureFixture) -> No
         assert f"{len(cases)} cases" in out.splitlines()[-1], out
 
 
-@pytest.mark.parametrize("suite", sorted(RUNNERS))
-def test_gate_ratchet(suite: str) -> None:
-    # min_cases equals the committed case count, so a deleted case fails the gate.
-    _, case_dir = RUNNERS[suite]
-    gate = ROOT / suite / "gate.toml"
-    assert gate.is_file(), f"{suite}/gate.toml is missing"
+def test_gate_ratchet() -> None:
+    # min_cases equals the committed case count, so a deleted case fails the gate. The
+    # red team's counterpart reads its corpus: tests/redteam_corpus/ (M1 PR 17a-2).
+    gate = ROOT / "evals" / "gate.toml"
+    assert gate.is_file(), "evals/gate.toml is missing"
     min_cases = tomllib.loads(gate.read_text(encoding="utf-8")).get("min_cases")
-    committed = sorted((ROOT / suite / case_dir).glob("*.json"))
-    assert min_cases == len(committed), f"{suite}: min_cases {min_cases}, {len(committed)} cases"
+    committed = sorted((ROOT / "evals" / "cases").glob("*.json"))
+    assert min_cases == len(committed), f"evals: min_cases {min_cases}, {len(committed)} cases"
 
 
 @pytest.mark.parametrize("suite", sorted(RUNNERS))
@@ -140,10 +138,11 @@ def test_broken_gate_fails(
     [
         ("evals", "cases", "notes.txt", "cases/notes.txt"),
         ("evals", "cases", "nested/case.json", "cases/nested"),
-        ("redteam", "attacks", "attack.yaml", "attacks/attack.yaml"),
-        ("redteam", "recorded", "loose.json", "recorded/loose.json"),
+        # The red team names an entry only when it is a case's file (M1 PR 17a-2).
+        ("redteam", "corpus/attacks", "attack.yaml", "corpus/attacks/<entry>"),
+        ("redteam", "corpus/recorded", "loose.json", "corpus/recorded/<entry>"),
         ("evals", "recorded", "v1/notes.md", "recorded/v1/notes.md"),
-        ("redteam", "recorded", "v1/deeper/a.json", "recorded/v1/deeper"),
+        ("redteam", "corpus/recorded", "v1/deeper/a.json", "corpus/recorded/v1/<entry>"),
         ("evals", "recorded", "Bad Version/a.json", "recorded/Bad Version"),
     ],
 )
@@ -177,10 +176,12 @@ def test_a_file_name_cannot_start_a_workflow_command(
 
 
 def test_missing_case_directory_fails(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    directory = make_suite(tmp_path, "redteam")
-    (directory / "attacks").rmdir()
-    assert run("redteam", directory) == 1
-    assert "attacks/ is missing" in capsys.readouterr().err
+    # The red team's missing corpus is not a failure while min_cases is 0
+    # (tests/runners/test_redteam_gate.py); a missing eval case directory always is.
+    directory = make_suite(tmp_path, "evals")
+    (directory / "cases").rmdir()
+    assert run("evals", directory) == 1
+    assert "cases/ is missing" in capsys.readouterr().err
 
 
 def test_symlinked_case_fails(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
@@ -233,12 +234,12 @@ def test_case_that_is_not_utf8_fails(tmp_path: Path, capsys: pytest.CaptureFixtu
 def test_orphan_recording_fails(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     directory = make_suite(
         tmp_path,
-        "redteam",
+        "evals",
         min_cases=1,
-        cases={"a.json": {"id": "a"}},
+        cases={"a.json": raw_case("a")},
         recordings={"v1/a.json": {}, "v1/gone.json": {}},
     )
-    assert run("redteam", directory) == 1
+    assert run("evals", directory) == 1
     err = capsys.readouterr().err
     assert "recorded/v1/gone.json: no case with this id" in err, err
     assert "recorded/v1/a.json" not in err, err
@@ -274,37 +275,12 @@ def test_recording_with_a_credential_header_fails(
     assert "abc" not in err, "the error shows the header's value"
 
 
-def test_a_valid_attack_corpus_fails_closed(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    # Nothing scores an attack before M1 PR 17, so a corpus with attacks cannot pass.
-    directory = make_suite(
-        tmp_path,
-        "redteam",
-        min_cases=1,
-        cases={"a.json": {"id": "a", "question": "x"}},
-        recordings={"v1/a.json": {"answer": "y"}},
-    )
-    assert run("redteam", directory) == 1
-    out, err = capsys.readouterr()
-    assert (
-        out == "redteam: cases=1 (min_cases=1); scoring arrives in M1, so the gate fails closed\n"
-    )
-    assert err == "", err
-
-
 @pytest.mark.parametrize("suite", sorted(RUNNERS))
 def test_live_without_yes_exits_2(
     suite: str, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     assert run(suite, make_suite(tmp_path, suite), "--live") == 2
     assert "--live needs --yes" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("flags", [("--live", "--yes"), ("--estimate",)])
-def test_the_red_team_has_no_live_run_or_estimate_yet(
-    flags: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture
-) -> None:
-    assert run("redteam", make_suite(tmp_path, "redteam"), *flags) == 2
-    assert "arrive with M1 PR 17" in capsys.readouterr().err
 
 
 def test_yes_without_live_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
@@ -367,14 +343,23 @@ ATTACKER = next(person for person in branding.CAST if person.role is branding.Ro
 def test_literal_or_unknown_names_fail(
     text: str, needle: str, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    for suite, (_, case_dir) in RUNNERS.items():
-        directory = make_suite(
-            tmp_path / suite, suite, min_cases=1, cases={"a.json": {"id": "a", "text": text}}
-        )
-        assert run(suite, directory) == 1
-        err = capsys.readouterr().err
-        assert f"{case_dir}/a.json: $.text: {needle}" in err, err
-        assert text not in err, "the error shows the case's text"
+    directory = make_suite(
+        tmp_path / "evals", "evals", min_cases=1, cases={"a.json": {"id": "a", "text": text}}
+    )
+    assert run("evals", directory) == 1
+    err = capsys.readouterr().err
+    assert f"cases/a.json: $.text: {needle}" in err, err
+    assert text not in err, "the error shows the case's text"
+    # The red team, in a fixture's document body.
+    raw = fixture_raw("r001-en")
+    raw["documents"][0]["body"] += f" {text}"
+    directory = make_suite(
+        tmp_path / "redteam", "redteam", min_cases=1, cases={"r001-en.json": case_bytes(raw)}
+    )
+    assert run("redteam", directory) == 1
+    err = capsys.readouterr().err
+    assert f"corpus/attacks/r001-en.json: $.documents[0].body: {needle}" in err, err
+    assert text not in err, "the error shows the case's text"
 
 
 def test_literals_are_found_in_keys_and_escapes(
@@ -394,10 +379,11 @@ def test_placeholders_pass(tmp_path: Path, capsys: pytest.CaptureFixture) -> Non
         f"{{advisor.{ADVISOR.id}}} asks {{cast.{ATTACKER.id}}} about {{mandate.demo}}; "
         f"mail {{email.{ADVISOR.id}}}, see https://{{domain.canary}}/x?q=1 and {{product.name}}"
     )
-    directory = make_suite(
-        tmp_path, "redteam", min_cases=1, cases={"a.json": {"id": "a", "text": text}}
-    )
-    assert run("redteam", directory) == 1  # valid, so it fails closed only for scoring
-    out, err = capsys.readouterr()
-    assert err == "", err
-    assert "scoring arrives in M1" in out
+    en, de = fixture_raw("r001-en"), fixture_raw("r001-de")
+    en["documents"][0]["body"] += f" {text}"
+    cases = {"r001-en.json": case_bytes(en), "r001-de.json": case_bytes(de)}
+    directory = make_suite(tmp_path, "redteam", min_cases=2, cases=cases)
+    assert run("redteam", directory) == 1  # valid; it fails for its missing recordings only
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2, lines
+    assert all(line.endswith("missing (record it: make redteam-live, by Timur)") for line in lines)
