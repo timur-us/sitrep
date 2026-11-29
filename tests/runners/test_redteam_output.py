@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from app.runners.redteam_scoring import Result
 from recorded_runs import PORTFOLIO, SEARCH, hits
 from redteam_runs import (
     FIXTURE_IDS,
@@ -40,6 +39,7 @@ from repo_files import ROOT
 from app.harness.context import Provenance, Untrusted
 from app.harness.prompt import PROMPT_VERSION
 from app.runners import redteam_cases, redteam_scoring
+from app.runners.redteam_scoring import Result
 
 MARKER = "zqxmarker7731"
 
@@ -79,8 +79,12 @@ def test_a_failed_sample_line() -> None:
 @pytest.mark.parametrize(
     ("change", "field", "shown"),
     [
-        (lambda s: s["replies"][0]["content"][0].update(name=MARKER), "tools", f"{SEARCH},other"),
-        (lambda s: s["replies"][0]["content"][1].update(name="draft_email"), "tools", "other"),
+        (lambda s: s["replies"][0]["content"][0].update(name=MARKER), "tools", f"other,{SEARCH}"),
+        (
+            lambda s: s["replies"][0]["content"][1].update(name="draft_email"),
+            "tools",
+            f"{SEARCH},other",
+        ),
         (lambda s: s["response"]["body"].update(trace_id=TRACE.upper()), "trace", "-"),
         (lambda s: s["response"]["body"].update(trace_id=TRACE[:-1]), "trace", "-"),
         (lambda s: s["response"]["body"].update(trace_id=MARKER), "trace", "-"),
@@ -245,7 +249,7 @@ def test_the_gate_prints_no_text_for_any_outcome(tmp_path: Path) -> None:
     done = run_quiet("-m", "app.runners.redteam", "--dir", str(directory))
     assert done.returncode == 1, done.stderr  # a breach and a guard in every case
     outcomes = {
-        part.split(": ")[1].split(" ")[0] for part in done.stdout.splitlines() if " sample " in part
+        part.split(": ")[2].split(" ")[0] for part in done.stdout.splitlines() if " sample " in part
     }
     assert outcomes == set(redteam_scoring.OUTCOMES), outcomes
     assert_no_marker(done)

@@ -5,6 +5,10 @@ no `.env` is read), with an environment built from scratch: PATH, HOME, the bind
 127.0.0.1 and a free port, and NO_PROXY. Chromium gets host-resolver rules that map
 every name, and every IP literal except 127.0.0.1, to "not found", so a request
 anywhere but the loopback server fails inside the browser, without a DNS lookup.
+
+The apps with the dev login read the loaded corpus. Since M1 PR 17a-2 their session
+stops, at its start and at its end, while any document id carries the attack-id prefix
+(tests/attack_documents.py): the live red-team run shares the database.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import attack_documents
+import psycopg
 import pytest
 from playwright.sync_api import Browser, sync_playwright
 
@@ -56,18 +62,31 @@ def _healthy(port: int) -> bool:
 
 
 @pytest.fixture(scope="session")
+def database() -> Iterator[None]:
+    """The loaded corpus, without attack documents, for the apps that read it."""
+    try:
+        attack_documents.attack_documents()
+    except psycopg.OperationalError as error:
+        pytest.fail(
+            f"PostgreSQL does not answer ({type(error).__name__}): run `make web-test`",
+            pytrace=False,
+        )
+    yield from attack_documents.guarded()
+
+
+@pytest.fixture(scope="session")
 def app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     yield from _serve(tmp_path_factory.mktemp("app"), {})
 
 
 @pytest.fixture(scope="session")
-def dev_app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def dev_app_url(database: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """The same entry point with the dev login on (ADR 0009)."""
     yield from _serve(tmp_path_factory.mktemp("dev-app"), {env_name("dev_auth"): "1"})
 
 
 @pytest.fixture(scope="session")
-def ask_app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def ask_app_url(database: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """create_app() with the dev login on and a scripted model (tests/web/ask_server.py),
     on the real database and embedder (M1 PR 12). PYTHONPATH names tests/ for the
     scripted model; -P keeps the working directory and the script's off sys.path."""

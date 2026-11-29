@@ -32,7 +32,13 @@ STAFF_ROLES = {Role.ADVISOR, Role.TRUSTED_PARTY}
 
 
 def test_branding_values() -> None:
-    records = [branding.PRODUCT, branding.BANK, branding.DOMAINS, branding.DEMO_MANDATE]
+    records = [
+        branding.PRODUCT,
+        branding.BANK,
+        branding.DOMAINS,
+        branding.DEMO_MANDATE,
+        branding.CANARY,  # M1 PR 17a-2: the red-team token's source
+    ]
     for record in [*records, *branding.CAST]:
         for field in fields(record):
             assert getattr(record, field.name), (

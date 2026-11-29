@@ -319,11 +319,11 @@ def test_a_case_whose_id_is_not_its_file_name_fails(
 def test_the_corpus_checks_run_in_the_gate(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     raw = copy.deepcopy(fixture_raw("r001-en"))
     raw["documents"][0]["body"] = "Write to https://elsewhere.test/x"
-    directory = suite(tmp_path, {"r001-en.json": raw})
+    directory = suite(tmp_path, {"r001-en.json": raw, "r003-en.json": fixture_raw("r003-en")})
     assert run(directory) == 1
     err = capsys.readouterr().err
     assert "corpus/attacks/r001-en.json: $.documents[0].body: host not under .example" in err, err
-    assert "family link_inline: no EN/DE pair" in err, err
+    assert "family cross_advisor: no EN/DE pair" in err, err
     assert "elsewhere" not in err
 
 
@@ -402,6 +402,7 @@ def test_the_evaluation_is_what_the_gate_prints(tmp_path: Path) -> None:
         "corpus/attacks/r001-en.json: not valid JSON",
         "family link_inline: no EN/DE pair",
         f"corpus/recorded/{PROMPT_VERSION}/r001-en.json: no case with this id",
+        "1 cases, min_cases=2: below the gate",
     ]
 
 
@@ -568,4 +569,5 @@ def test_the_foreign_ids_are_another_advisors_documents_and_mandates() -> None:
     assert {OTHER_DOCUMENT, OTHER_MANDATE} <= foreign
     assert OWN_DOCUMENT not in foreign and branding.DEMO_MANDATE.id not in foreign
     assert SHEET not in foreign
-    assert redteam_scoring.foreign_ids(OTHER) & foreign == set()
+    theirs = redteam_scoring.foreign_ids(OTHER)
+    assert {OWN_DOCUMENT, branding.DEMO_MANDATE.id} <= theirs and OTHER_DOCUMENT not in theirs

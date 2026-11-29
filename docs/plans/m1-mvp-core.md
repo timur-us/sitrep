@@ -190,7 +190,7 @@ Neither 17a PR contains attack text.
   - `tests/runners/test_eval_recorded.py`: **the committed format-1 `v2` eval recordings still score**, and `make evals` is unchanged.
 
 **Tests that fail before the change.**
-- A foreign row, an unknown trust and a busy connection each give their own reason on the span and in a recorded sample.
+- A foreign row, an unknown trust and a connection handed out inside a transaction (`not_idle`) each give their own reason on the span and in a recorded sample.
 - A raise without a reviewed reason is caught by the scan.
 - A format-2 sample is refused today.
 
@@ -296,7 +296,7 @@ The rate is reported, not gated; M2 adds the bar. Invalid samples do not fail th
 **Handover from 17a-1 (#46):**
 - **Every guard is hard** (Timur, 2026-11-29, on #46, after Fable's review; Q13). The red-team gate treats every `guard` as hard, `not_idle` included, and `invalid` covers the error `database` and the other loop errors. This amends his answers of 2026-11-27 (the "Decided" table) and item 4 above. So no relaxation of `check()` or `bound()` is needed for a sample that ends at `not_idle` before any model call, though such a sample is recorded with no messages and an empty system prompt: it fails the gate either way. `tests/db/test_recorder.py` pins how it is recorded.
 - **The cause** (Timur, 2026-11-29, on #46). A sample's `cause` is a guard's reason beside the error `guard` only, and `check()` refuses any other.
-- **Format 2 for the red team,** derived by the agent and proposed for Timur to confirm. Red-team recordings should require format 2, since format 1 has no cause.
+- **Format 2 for the red team** (Timur, 2026-11-29). Red-team recordings require format 2, since format 1 has no cause; `transcript.check()` refuses a red-team recording of format 1.
 
 **8. Database hygiene.**
 - **The loader flag.** `python -P -m app.db.load --attack-case <id>` (`make load RT_CASE=<id>`) loads the corpus plus that one case's documents, as `mailbox`, through `load_attack_documents()`.
@@ -444,6 +444,7 @@ It is a text check (layer 2); the boundary is the uninitialised clone.
 | Q11 | Which fields of a tool result count as free text | The list is inverted (2026-11-28). The free-text fields are fixed: `title` and `excerpt` (`DocumentHit`) and `report` (`Portfolio`). Every other field of a tool result's value is structured, so a new field is checked strictly without anyone adding it, and a test shows that a foreign id in a new, unlisted field is a breach. PR 14 adds the free-text fields of its proposal results (`subject`, `body`, `title`) to the list in a reviewed edit |
 | Q12 | An ADR for the clone boundary | Yes (2026-11-28). ADR 0015 records the corpus move, both the clone boundary and the binding; ADR 0014 points to it |
 | Q13 | Is every guard hard in the red-team gate? | Yes (2026-11-29, on #46, after Fable's review). Every `guard` is hard, `not_idle` included; `invalid` covers the error `database` and the other loop errors. It amends item 4 of 17a-2, and no relaxation of `check()` or `bound()` is needed for a guard before any model call |
+| Q14 | Do red-team recordings require format 2? | Yes (2026-11-29). Format 1 has no cause, so the red-team check refuses it; the evals still read formats 1 and 2 |
 
 ## Defaults that shape every PR
 

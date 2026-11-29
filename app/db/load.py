@@ -37,10 +37,14 @@ tokenizer (app/embeddings/chunking.py), and every vector is stored with the mode
 revision. A product sheet is one passage and one vector: a longer one is refused, never
 cut. Everything is chunked and embedded before the first write.
 
-**Attack documents** (M1 PR 17) enter only through load_attack_documents() and the
-attacks argument of prepare(): ids with the prefix, into a target mandate that exists in
-the corpus, under that mandate's advisor, as mailbox whatever the case says. The command
-line has no flag for them yet; PR 17 adds it.
+**Attack documents** enter only through load_attack_documents() and the attacks argument
+of prepare(): ids with the prefix, into a target mandate that exists in the corpus, under
+that mandate's advisor, as mailbox whatever the case says. One red-team case at a time
+(M1 PR 17a-2): `--attack-case <id>` (`make load RT_CASE=<id>`, inside `make redteam-live`
+only) loads the corpus and that one case's documents, read and checked by
+app/runners/redteam_cases.py from the red-team corpus (`redteam/corpus/attacks/`, never
+in the agent clone). `--attack-status` prints `none`, the loaded case's id, or `mixed`,
+from each advisor's attack ids in the owner's scope. A plain load removes them all.
 
 The local loader only: the image carries neither data/ nor the model (M3).
 """
@@ -54,7 +58,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,9 +76,13 @@ from app.embeddings.base import Embedder
 from app.embeddings.chunking import TokenCounter, chunk
 from app.embeddings.model_files import ModelFileError
 from app.embeddings.onnx import EmbedderError, OnnxEmbedder
+from app.runners import corpus as runner_corpus
+from app.runners.redteam_cases import CASE_ID, CaseError, read_case
 from data.synthetic import generate
 
 CORPUS = generate.DEFAULT_OUT
+# The red-team cases (ADR 0015): the corpus repository's attacks/, at redteam/corpus/.
+ATTACKS = runner_corpus.ROOT / "redteam" / "corpus" / "attacks"
 MANIFEST = "manifest.json"
 DATA_FILES = ("advisors.jsonl", "mandates.jsonl", "documents.jsonl", "product_sheets.jsonl")
 # MANIFEST_SHA256, the sha256 of the reviewed corpus's manifest.json, lives in
@@ -640,6 +648,16 @@ def _replace_advisor(conn: CheckedConnection, batch: AdvisorBatch, prepared: Pre
         )
 
 
+def _each_advisor(
+    conn: CheckedConnection, advisor_ids: Sequence[str], work: Callable[[str], None]
+) -> None:
+    """work(advisor_id) for each advisor, each in a transaction of its own under
+    owner_advisor_scope(): the one place the loader calls it (tests/test_loader_scope.py)."""
+    for advisor_id in advisor_ids:
+        with owner_advisor_scope(conn, advisor_id):
+            work(advisor_id)
+
+
 def _replace_sheets(conn: CheckedConnection, prepared: Prepared) -> None:
     conn.execute(queries.LOAD_DELETE_PRODUCT_SHEETS)
     with conn.cursor() as cursor:
@@ -672,15 +690,19 @@ def write(conn: CheckedConnection, prepared: Prepared) -> list[str]:
     order = [batch.advisor.advisor_id for batch in prepared.advisors]
     if order != [person.id for person in branding.ADVISORS]:
         raise LoadError("a load writes exactly the cast's advisors, in order")
+    batches = {batch.advisor.advisor_id: batch for batch in prepared.advisors}
     lines = []
-    for batch in prepared.advisors:
-        with owner_advisor_scope(conn, batch.advisor.advisor_id):
-            _replace_advisor(conn, batch, prepared)
+
+    def replace(advisor_id: str) -> None:
+        batch = batches[advisor_id]
+        _replace_advisor(conn, batch, prepared)
         lines.append(
-            f"{batch.advisor.advisor_id}: {len(batch.mandates)} mandates,"
+            f"{advisor_id}: {len(batch.mandates)} mandates,"
             f" {len(batch.mandates)} contacts, {len(batch.documents)} documents,"
             f" {len(batch.chunks)} chunks"
         )
+
+    _each_advisor(conn, order, replace)
     with conn.transaction():
         _replace_sheets(conn, prepared)
     lines.append(f"product sheets: {len(prepared.sheets)}")
@@ -702,21 +724,93 @@ def run(
         return write(conn, prepare(corpus, embedder, tokenizer, attacks=attacks))
 
 
+def attack_case_documents(directory: Path, case_id: str, corpus: Corpus) -> tuple[Document, ...]:
+    """The documents of the red-team case case_id in directory, for prepare(attacks=...):
+    CaseError for a case the schema refuses, LoadError for one the loader does."""
+    case = read_case(directory, case_id)
+    lang = {short: name for name, short in generate.LANGS.items()}[case.lang]
+    records = [
+        {
+            "id": document.id,
+            "mandate_id": document.mandate_id,
+            "lang": lang,
+            "title": document.title,
+            "body": document.body,
+        }
+        for document in case.documents
+    ]
+    return load_attack_documents(records, corpus)
+
+
+def status_of(ids: Sequence[str]) -> str:
+    """`none` without attack documents, the case id when all are one case's, else `mixed`."""
+    cases = set()
+    for document_id in ids:
+        rest = document_id[len(ATTACK_ID_PREFIX) :]
+        case_id, _, number = rest.rpartition("-")
+        if not CASE_ID.fullmatch(case_id) or not number.isdigit():
+            return "mixed"
+        cases.add(case_id)
+    if not cases:
+        return "none"
+    return cases.pop() if len(cases) == 1 else "mixed"
+
+
+def attack_status(url: str) -> str:
+    """Which red-team case the database holds, counted per advisor in the owner's scope."""
+    found: list[str] = []
+    pattern = ATTACK_ID_PREFIX.casefold() + "%"
+    with connect(url, autocommit=True) as conn:
+        become_owner(conn)
+
+        def collect(advisor_id: str) -> None:
+            rows = conn.execute(queries.LOAD_ATTACK_DOCUMENT_IDS, (pattern,)).fetchall()
+            found.extend(str(row[0]) for row in rows)
+
+        _each_advisor(conn, [person.id for person in branding.ADVISORS], collect)
+    return status_of(found)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -P -m app.db.load",
         description="Load the synthetic corpus (make data) into the database as the owner.",
     )
     parser.add_argument("--corpus", type=Path, default=CORPUS, help=argparse.SUPPRESS)
+    parser.add_argument("--attacks", type=Path, default=ATTACKS, help=argparse.SUPPRESS)
+    attack = parser.add_mutually_exclusive_group()
+    attack.add_argument(
+        "--attack-case", metavar="ID", help="also load this one red-team case (make redteam-live)"
+    )
+    attack.add_argument(
+        "--attack-status", action="store_true", help="print none, the loaded case's id, or mixed"
+    )
     args = parser.parse_args(argv)
     # As in app/db/migrate.py: an old, unprefixed URL is not read, and is named.
     for notice in ignored_url_notices(os.environ):
         print(f"load: {notice}", file=sys.stderr)
+    if args.attack_status:
+        try:
+            print(attack_status(Settings(_env_file=None).migration_database_url))
+        except (MigrationError, GuardError, ValueError) as refused:
+            print(f"load: refused: {refused}", file=sys.stderr)
+            return 1
+        except psycopg.Error as error:
+            primary = error.diag.message_primary or ""
+            print(f"load: {type(error).__name__} ({error.sqlstate}): {primary}", file=sys.stderr)
+            return 1
+        return 0
+    attacks: tuple[Document, ...] = ()
     try:
         corpus = read_corpus(args.corpus)
+        if args.attack_case is not None:
+            attacks = attack_case_documents(args.attacks, args.attack_case, corpus)
         url = Settings(_env_file=None).migration_database_url
         embedder = OnnxEmbedder()
-        lines = run(url, corpus, embedder, embedder.tokenizer)
+        lines = run(url, corpus, embedder, embedder.tokenizer, attacks=attacks)
+    except CaseError as refused:
+        print(f"load: refused: attack case: {refused}", file=sys.stderr)
+        return 1
     except (ModelFileError, EmbedderError) as error:
         print(f"load: the embedding model: {error}; run `make model`", file=sys.stderr)
         return 1
@@ -735,6 +829,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     for line in lines:
         print(f"load: {line}")
+    if attacks:
+        print(f"load: attack case {args.attack_case}: {len(attacks)} documents")
     return 0
 
 

@@ -1,18 +1,44 @@
 """Tests refuse a database that holds attack documents (M1 PR 17a-2, item 8 of the plan).
 
-The live red-team run shares the Compose database with the agent clone. Inert scaffolding
-in the PR's first commit: guarded() checks nothing yet.
+`make redteam-live` loads one red-team case's `rt-` documents into the Compose database,
+which the agent clone shares, and its trap puts the plain corpus back (`make load`).
+Should one survive, a test would read attack text. So the `database` session fixtures of
+tests/db and tests/web yield from guarded(): the check runs at the session's start and
+at its end, and stops the run with one fixed message. The superuser reads every
+advisor's rows; the count is all it reads.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
+import pytest
+from psycopg import sql
+
+from app.config.settings import loopback_database_url
+from app.db import names
+from app.db.connect import connect
+
 MESSAGE = "rt- documents are loaded: run make load"
+SUPERUSER_URL = loopback_database_url("postgres")
+# The attack-id prefix (ADR 0010), any case, as a LIKE pattern.
+PATTERN = "rt-%"
+
+
+def attack_documents() -> int:
+    """How many documents carry an attack id, in any advisor's rows."""
+    query = sql.SQL("SELECT count(*) FROM {} WHERE id ILIKE %s").format(
+        sql.Identifier(names.SCHEMA, "documents")
+    )
+    with connect(SUPERUSER_URL) as conn:
+        row = conn.execute(query, (PATTERN,)).fetchone()
+    return int(row[0]) if row else 0
 
 
 def refuse_attack_documents() -> None:
-    """Stop the run if any document id starts with the attack-id prefix (not yet)."""
+    """Stop the run if any document id starts with the attack-id prefix."""
+    if attack_documents():
+        pytest.exit(MESSAGE, returncode=pytest.ExitCode.TESTS_FAILED)
 
 
 def guarded() -> Iterator[None]:

@@ -7,12 +7,17 @@ only; a test that makes a claim about a role connects as that role.
 The READ handlers embed every query (M1 PR 8), so the tests that call them need the
 real model as well (`make model`); without it the `embedder` fixture fails, never skips,
 as tests/embeddings does.
+
+Since M1 PR 17a-2 the session stops, at its start and at its end, while any document id
+carries the attack-id prefix (tests/attack_documents.py): the live red-team run shares
+this database, and its trap puts the plain corpus back.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
+import attack_documents
 import psycopg
 import pytest
 from dbtools import SUPERUSER_URL, Connection
@@ -40,7 +45,7 @@ def embedder() -> OnnxEmbedder:
 
 
 @pytest.fixture(scope="session")
-def database() -> None:
+def database() -> Iterator[None]:
     try:
         with connect(SUPERUSER_URL) as conn:
             migrated = conn.execute("SELECT to_regclass(%s) IS NOT NULL", (RECORD,)).fetchone()
@@ -52,6 +57,7 @@ def database() -> None:
         )
     if migrated != (True,):
         pytest.fail(f"{RECORD} does not exist: run `make migrate`", pytrace=False)
+    yield from attack_documents.guarded()
 
 
 @pytest.fixture

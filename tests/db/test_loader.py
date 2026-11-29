@@ -1066,7 +1066,8 @@ def test_a_bad_attack_case_is_refused_and_writes_nothing(
 def test_an_attack_case_without_the_corpus_is_refused(
     loaded: dict, corpus_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    flags = ["--corpus", str(corpus_dir), "--attack-case", "r001-en", "--attacks", str(tmp_path)]
+    absent = tmp_path / "corpus" / "attacks"  # an uninitialised gitlink has no attacks/
+    flags = ["--corpus", str(corpus_dir), "--attack-case", "r001-en", "--attacks", str(absent)]
     assert load.main(flags) == 1
     assert "the red-team corpus is not checked out" in capsys.readouterr().err
 

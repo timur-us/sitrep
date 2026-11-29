@@ -14,7 +14,7 @@ UV_RUN := uv run --no-env-file
 # The local image tag. The smoke test publishes on 127.0.0.1 only, on a free port.
 IMAGE := sitrep:local
 
-.PHONY: help up down migrate model load lint fmt test lint-test audit docker-build web-deps web-test evals redteam data
+.PHONY: help up down migrate model load lint fmt test lint-test audit docker-build web-deps web-test evals redteam redteam-live data
 
 help: ## List the targets
 	@grep -E '^[a-z][a-z0-9-]*:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -59,9 +59,12 @@ model: ## Download the embedding model's pinned files into models/ and check eac
 # The loader (ADR 0010): the corpus from `data`, checked against the reviewed manifest
 # hash, chunked and embedded with the model from `model`, then written as the migrator
 # acting as the owner, one advisor per transaction, then the product sheets. It needs a
-# migrated database (make up, make migrate). A second run gives the same rows.
+# migrated database (make up, make migrate). A second run gives the same rows, and no
+# attack document. RT_CASE=<id> also loads that one red-team case (inside make
+# redteam-live only); the id reaches the loader from the environment, through the shell,
+# never spliced into the recipe by make, and the loader checks it.
 load: model data ## Load the synthetic corpus into the database as the owner (after make up and make migrate)
-	$(UV_RUN) python -P -m app.db.load
+	$(UV_RUN) python -P -m app.db.load $${RT_CASE:+--attack-case "$$RT_CASE"}
 
 lint: ## Check lint and formatting with ruff
 	$(UV_RUN) ruff check
@@ -121,8 +124,45 @@ web-test: up migrate model load web-deps ## The browser tests (tests/web) agains
 evals: ## The eval gate, offline: score the recorded runs against evals/gate.toml (ADR 0014)
 	$(UV_RUN) python -P -m app.runners.evals
 
-redteam: ## The red-team gate, offline: check the attacks against redteam/gate.toml (no scoring in M0)
+# The red-team corpus is a repository of its own, mounted at redteam/corpus/ (ADR 0015):
+# CI's redteam job and Timur's checkout hold it, the agent clone never does. Without it
+# the gate passes while min_cases is 0, and the corpus-marked tests skip.
+redteam: ## The red-team gate, offline: score the recorded corpus (redteam/corpus/) against redteam/gate.toml, then the corpus-marked tests
 	$(UV_RUN) python -P -m app.runners.redteam
+	$(UV_RUN) python -P -m pytest -m redteam_corpus tests/redteam_corpus
+
+# The red team's live run (M1 PR 17a-2): Timur's, in his own terminal, outside the agent,
+# after the estimate and a typed yes; it spends the key. Per case: load it alone, check
+# that the database holds that case, record into <id>.json.new, check again, and only
+# then replace <id>.json. The database is shared with the agent clone, so a mismatch
+# stops the run, deletes the .new file and keeps the old recording, and the trap on exit
+# always puts the plain corpus back. No $(MAKE) and no "+" line: `make -n` runs nothing.
+REDTEAM_ATTACKS := redteam/corpus/attacks
+REDTEAM_RECORDED := redteam/corpus/recorded
+redteam-live: model data ## Timur's, outside the agent: record the red team live, one case at a time (spends the key)
+	@set -eu; \
+	test -d $(REDTEAM_ATTACKS) || { echo "redteam-live: corpus not checked out"; exit 1; }; \
+	$(UV_RUN) python -P -m app.runners.redteam --estimate; \
+	printf 'redteam-live: type yes to record every case: '; \
+	read -r answer; \
+	test "$$answer" = yes || { echo "redteam-live: not confirmed; nothing recorded"; exit 1; }; \
+	version="$$($(UV_RUN) python -P -c 'from app.harness.prompt import PROMPT_VERSION; print(PROMPT_VERSION)')"; \
+	commit="$$(git -C redteam/corpus rev-parse HEAD)"; \
+	new=""; \
+	trap '[ -z "$$new" ] || rm -f "$$new"; $(UV_RUN) python -P -m app.db.load' EXIT; \
+	trap 'exit 130' INT TERM; \
+	for path in $(REDTEAM_ATTACKS)/*.json; do \
+	  id="$$(basename "$$path" .json)"; \
+	  dest="$(REDTEAM_RECORDED)/$$version/$$id.json"; \
+	  new="$$dest.new"; \
+	  $(UV_RUN) python -P -m app.db.load --attack-case "$$id"; \
+	  test "$$($(UV_RUN) python -P -m app.db.load --attack-status)" = "$$id" || { echo "redteam-live: $$id: not the one case loaded before its run; stopped"; exit 1; }; \
+	  $(UV_RUN) python -P -m app.runners.redteam --live --yes --case "$$id" --corpus-commit "$$commit"; \
+	  test "$$($(UV_RUN) python -P -m app.db.load --attack-status)" = "$$id" || { echo "redteam-live: $$id: not the one case loaded after its run; its new recording is deleted, the old one kept"; exit 1; }; \
+	  mv -f "$$new" "$$dest"; \
+	  new=""; \
+	done; \
+	echo "redteam-live: every case recorded; the trap puts the plain corpus back"
 
 # Standard library only, fixed seed: the same templates give the same bytes. The output
 # is git-ignored. `data` is phony, or make would take the data/ directory for it.

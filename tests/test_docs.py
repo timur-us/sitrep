@@ -1659,7 +1659,7 @@ def test_planted_results_blocks() -> None:
     assert table_block_problems(good, "v3", table) == [marker.replace("v2", "v3")]
     shorter = good.replace(table[-1] + "\n", "")
     assert table_block_problems(shorter, "v2", table) == [
-        f"the block has {len(table) - 1} lines, the table {len(table)}"
+        f"the block has {len(table) - 2} lines, the table {len(table)}"  # its blank line goes too
     ]
     # Non-vacuity: a table without a family row proves nothing.
     empty = redteam_scoring.table([], 6)

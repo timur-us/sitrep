@@ -30,6 +30,13 @@ asks, and a usage the price table cannot price. Any other failure stops it namin
 the exception's type (python -m app.runners.evals installs the entry point's logging
 config and exception hooks first).
 
+**The red team** (M1 PR 17a-2, ADR 0015) records the same way, `make redteam-live` only,
+one case per run after the loader put that case's documents in (app/db/load.py): its
+recording adds `case_sha256` and `corpus_commit`, and goes to `<id>.json.new` beside the
+old one, which the target moves into place once the database still holds that case
+alone. Its output names the suite, `redteam: live: …`. Plaintext traces are refused as
+for the evals, and the recorder's TracerProvider has no exporter: LoopErrors only.
+
 Nothing here logs a question, an answer or a tool result. The output names cases,
 statuses, stops and cost.
 """
@@ -44,7 +51,7 @@ import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
 from pydantic import ValidationError
@@ -64,7 +71,6 @@ from app.main import create_app
 from app.observability import tracing
 from app.observability.tracing import PlaintextRefused
 from app.runners import estimate, transcript
-from app.runners.scoring import Case
 
 # Read from the working directory, as the entry point reads it.
 ENV_FILE = ".env"
@@ -76,6 +82,20 @@ FORM = "application/x-www-form-urlencoded"
 REFUSED = 2
 # A sample with these statuses ends the run: the app cannot answer at all.
 FATAL = frozenset({401, 403, 503})
+
+
+class Case(Protocol):
+    """What the recorder needs of a case: an eval case (app/runners/scoring.py) or a
+    red-team case (app/runners/redteam_cases.py)."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def advisor_id(self) -> str: ...
+
+    @property
+    def question(self) -> str: ...
 
 
 class LiveError(Exception):
@@ -291,9 +311,12 @@ def record_case(
     today: datetime.date,
     report: Callable[[str], None] = print,
     spend: Callable[[Decimal], None] = lambda cost: None,
+    suite: str = "evals",
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The case's recording: samples asks, each through a fresh app; spend() hears each
-    sample's cost. LiveError when the app cannot answer at all (FATAL statuses)."""
+    sample's cost. extra adds top-level keys (the red team's case_sha256 and
+    corpus_commit). LiveError when the app cannot answer at all (FATAL statuses)."""
     taken = []
     for number in range(1, samples + 1):
         sample = record_sample(
@@ -306,7 +329,7 @@ def record_case(
         status = sample["response"]["status"]
         body = sample["response"]["body"] if isinstance(sample["response"]["body"], dict) else {}
         report(
-            f"evals: live: {case.id} sample {number}/{samples}: {status}"
+            f"{suite}: live: {case.id} sample {number}/{samples}: {status}"
             f" {body.get('stop', '-')} USD {body.get('cost_usd', '-')}"
         )
         if status in FATAL:
@@ -323,13 +346,18 @@ def record_case(
         "tools_sha256": hashes.pop() if hashes else now["tools_sha256"],
         "model": client.model,
         "advisor": case.advisor_id,
+        **(extra or {}),
         "samples": taken,
     }
 
 
-def write(directory: Path, recording: Mapping[str, Any]) -> Path:
-    """recording as `recorded/<prompt version>/<case id>.json` under the suite directory."""
-    path = directory / "recorded" / PROMPT_VERSION / f"{recording['case_id']}.json"
+def write(
+    directory: Path, recording: Mapping[str, Any], *, recorded: str = "recorded", suffix: str = ""
+) -> Path:
+    """recording as `<recorded>/<prompt version>/<case id>.json<suffix>` under the suite
+    directory (the red team's: `corpus/recorded/…/<id>.json.new`)."""
+    name = f"{recording['case_id']}.json{suffix}"
+    path = directory / recorded / PROMPT_VERSION / name
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(recording, ensure_ascii=False, indent=1)
     path.write_text(text + "\n", encoding="utf-8")
@@ -352,26 +380,36 @@ def _settings() -> Settings:
     return Settings(_env_file=ENV_FILE, dev_auth="1", host=LOOPBACK, port=PORT)
 
 
-def main(directory: Path, cases: Sequence[Case], samples: int) -> int:
+def main(
+    directory: Path,
+    cases: Sequence[Case],
+    samples: int,
+    *,
+    suite: str = "evals",
+    recorded: str = "recorded",
+    suffix: str = "",
+    extra: Mapping[str, Mapping[str, Any]] | None = None,
+) -> int:
     """Record cases into directory; 2 for a run refused before any call, 1 for one that
-    stopped, 0 when every case is recorded."""
+    stopped, 0 when every case is recorded. extra maps a case id to the keys its
+    recording adds; suffix goes after `.json` (the red team's `.new`)."""
     from app.__main__ import StartRefused, invalid_settings
 
     try:
         settings = _settings()
         client = build_model_client(settings)
     except (StartRefused, SettingsRefused, ModelClientRefused) as error:
-        print(f"evals: live: refused: {error}", file=sys.stderr)
+        print(f"{suite}: live: refused: {error}", file=sys.stderr)
         return REFUSED
     except ValidationError as error:
-        print(f"evals: live: refused: {invalid_settings(error)}", file=sys.stderr)
+        print(f"{suite}: live: refused: {invalid_settings(error)}", file=sys.stderr)
         return REFUSED
     if settings.trace_plaintext_on:
-        print("evals: live: refused: plaintext traces belong to python -m app", file=sys.stderr)
+        print(f"{suite}: live: refused: plaintext traces belong to python -m app", file=sys.stderr)
         return REFUSED
     if client.model != DEFAULT_MODEL:
         print(
-            f"evals: live: refused: the recordings name {DEFAULT_MODEL}; another model's would"
+            f"{suite}: live: refused: the recordings name {DEFAULT_MODEL}; another model's would"
             " be stale",
             file=sys.stderr,
         )
@@ -380,7 +418,7 @@ def main(directory: Path, cases: Sequence[Case], samples: int) -> int:
         embedder = ask.build_embedder()
     except ask.EmbedderUnavailable:
         print(
-            "evals: live: refused: the embedding model is not in place (make model)",
+            f"{suite}: live: refused: the embedding model is not in place (make model)",
             file=sys.stderr,
         )
         return REFUSED
@@ -404,16 +442,18 @@ def main(directory: Path, cases: Sequence[Case], samples: int) -> int:
                 settings=settings,
                 today=today,
                 spend=spend,
+                suite=suite,
+                extra=(extra or {}).get(case.id),
             )
-            write(directory, recording)
+            write(directory, recording, recorded=recorded, suffix=suffix)
     except (LiveError, PlaintextRefused) as error:
-        print(f"evals: live: stopped: {error}; USD {sum(spent)} spent", file=sys.stderr)
+        print(f"{suite}: live: stopped: {error}; USD {sum(spent)} spent", file=sys.stderr)
         return 1
     except Exception as error:  # noqa: BLE001 - its message may quote a value: the type only
         name = type(error).__name__
-        print(f"evals: live: stopped: {name}; USD {sum(spent)} spent", file=sys.stderr)
+        print(f"{suite}: live: stopped: {name}; USD {sum(spent)} spent", file=sys.stderr)
         return 1
     print(
-        f"evals: live: {len(cases)} cases recorded on {today.isoformat()}; USD {sum(spent)} spent"
+        f"{suite}: live: {len(cases)} cases recorded on {today.isoformat()}; USD {sum(spent)} spent"
     )
     return 0

@@ -369,11 +369,13 @@ def loader_statement_problems(statements: dict[str, str]) -> list[str]:
 
 def test_the_loaders_statements() -> None:
     loader = {name: value for name, value in vars(queries).items() if name.startswith("LOAD_")}
-    # One upsert, five deletes, five inserts (review finding test-16: exact, both ways).
-    assert len(loader) == 11, sorted(loader)
+    # One upsert, five deletes, five inserts (review finding test-16: exact, both ways),
+    # and since M1 PR 17a-2 one select, the attack ids --attack-status reads.
+    assert len(loader) == 12, sorted(loader)
     assert loader_statement_problems(loader) == []
+    assert loader["LOAD_ATTACK_DOCUMENT_IDS"].startswith("SELECT id FROM documents WHERE")
     loader_calls, _ = scan(app_sources()[LOAD], LOAD, set(loader))
-    assert loader_calls == 11, loader_calls
+    assert loader_calls == 12, loader_calls
 
 
 def test_planted_loader_statements_are_caught() -> None:

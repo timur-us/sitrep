@@ -1,4 +1,5 @@
-"""The cost estimate before a live run: `python -P -m app.runners.evals --estimate`.
+"""The cost estimate before a live run: `python -P -m app.runners.evals --estimate`, and
+the red team's (`… redteam --estimate`, which `make redteam-live` prints first).
 
 Offline: no key, no network, no database. The cost is asks × tokens per ask × the price
 table of app/harness/model_client.py, at the US-only rate (1.1 times the table), the
@@ -54,17 +55,19 @@ def ceiling_per_ask() -> Decimal:
     return _cost(loop.REQUEST_BUDGET - output, output)
 
 
-def measured(path: Path, case_id: str, samples: int) -> dict[str, int] | None:
+def measured(
+    path: Path, case_id: str, samples: int, case_sha256: str | None = None
+) -> dict[str, int] | None:
     """The mean usage of a recording's answered samples, or None without one. Only a
     recording that passes transcript.check() counts, so a stale or edited file cannot
-    lower the figure (review finding F6)."""
+    lower the figure (review finding F6); case_sha256 for a red-team recording."""
     if not path.is_file() or path.is_symlink():
         return None
     try:
         recording = json.loads(path.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    if transcript.check(recording, case_id, samples):
+    if transcript.check(recording, case_id, samples, case_sha256=case_sha256):
         return None
     counts = []
     for sample in recording.get("samples", []) if isinstance(recording, dict) else []:
@@ -79,12 +82,21 @@ def measured(path: Path, case_id: str, samples: int) -> dict[str, int] | None:
     return {key: sum(usage[key] for usage in counts) // len(counts) for key in ASSUMED}
 
 
-def estimate(directory: Path, case_ids: Sequence[str], samples: int) -> Estimate:
+def estimate(
+    directory: Path,
+    case_ids: Sequence[str],
+    samples: int,
+    *,
+    recorded: str = "recorded",
+    sha256s: Mapping[str, str] | None = None,
+) -> Estimate:
+    """The estimate for case_ids; recorded is the suite's recordings directory, and
+    sha256s the red team's case sha256s (its recordings bind them)."""
     per_case: list[Mapping[str, Any]] = []
     found = 0
     for case_id in case_ids:
-        path = directory / "recorded" / PROMPT_VERSION / f"{case_id}.json"
-        usage = measured(path, case_id, samples)
+        path = directory / recorded / PROMPT_VERSION / f"{case_id}.json"
+        usage = measured(path, case_id, samples, (sha256s or {}).get(case_id))
         found += usage is not None
         per_case.append(usage or ASSUMED)
     asks = len(case_ids) * samples
@@ -103,26 +115,26 @@ def estimate(directory: Path, case_ids: Sequence[str], samples: int) -> Estimate
     )
 
 
-def lines(result: Estimate, cases: int, samples: int) -> list[str]:
+def lines(result: Estimate, cases: int, samples: int, *, suite: str = "evals") -> list[str]:
     source = (
         f"measured for {result.measured_cases} of {cases} cases, assumed for the rest"
         if result.measured_cases
         else f"assumed: no {PROMPT_VERSION} recording yet"
     )
     head = (
-        f"evals: estimate, prompt {PROMPT_VERSION}, {DEFAULT_MODEL}:"
+        f"{suite}: estimate, prompt {PROMPT_VERSION}, {DEFAULT_MODEL}:"
         f" {cases} cases x {samples} samples = {result.asks} asks"
     )
     tokens = (
-        f"evals: tokens per ask: {result.tokens['input_tokens']} input,"
+        f"{suite}: tokens per ask: {result.tokens['input_tokens']} input,"
         f" {result.tokens['output_tokens']} output ({source})"
     )
     expected = (
-        f"evals: expected cost: USD {result.expected_usd}"
+        f"{suite}: expected cost: USD {result.expected_usd}"
         f" (the price table of {PRICES_AS_OF}, at the US-only rate)"
     )
     ceiling = (
-        f"evals: ceiling: USD {result.ceiling_usd} (every ask spends its whole budget of"
+        f"{suite}: ceiling: USD {result.ceiling_usd} (every ask spends its whole budget of"
         f" {loop.REQUEST_BUDGET} tokens)"
     )
     return [head, tokens, expected, ceiling]

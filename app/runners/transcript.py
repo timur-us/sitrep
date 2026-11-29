@@ -29,6 +29,12 @@ committed v2 eval recordings, format 1, still score. Format 1 is the same withou
   or `not_idle`), else null; any other error has a null cause (guard_cause()). Eval
   scoring reads no cause: any `guard` fails hard (app/runners/scoring.py).
 
+A red-team recording (M1 PR 17a-2, ADR 0015) has two more top-level keys and is format 2
+only (Timur, 2026-11-29: format 1 has no cause): `case_sha256`, the sha256 of the case
+file's bytes, compared, so a changed case stales its own recording; and `corpus_commit`,
+the corpus checkout's commit when it was recorded, or null, evidence that is not
+compared. check() takes the case file's sha256 for a red-team recording.
+
 sources() rebuilds the tool results the loop handed the number guard: each tool_result
 that is not an error is the text wrap() wrote (app/harness/context.py), so its tool, its
 record ids and its value come back exactly (wrap() escapes &, < and > only, and renders a
@@ -55,11 +61,14 @@ from app.db.session import GUARD_REASONS
 from app.harness import loop
 from app.harness.context import Provenance, Untrusted
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
+from app.runners.corpus import COMMIT
 
 # The format the recorder writes, and each format check() accepts with its sample keys.
 FORMAT = 2
 STALE_KEYS = ("prompt_version", "prompt_sha256", "tools_sha256", "corpus_sha256", "model")
 TOP_KEYS = frozenset({"format", "case_id", *STALE_KEYS, "advisor", "samples"})
+# A red-team recording's own keys (ADR 0015): compared, and evidence only.
+REDTEAM_KEYS = ("case_sha256", "corpus_commit")
 SAMPLE_KEYS = frozenset({"date", "system", "messages", "replies", "response", "error"})
 FORMATS: Mapping[int, frozenset[str]] = MappingProxyType(
     {1: SAMPLE_KEYS, 2: SAMPLE_KEYS | {"cause"}}
@@ -141,6 +150,11 @@ def tool_calls(replies: Sequence[Mapping[str, Any]]) -> list[str]:
     return names
 
 
+def tool_result_blocks(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Every tool_result block of the user turns, errors included, in order."""
+    return _tool_result_blocks(messages)
+
+
 def _tool_result_blocks(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     blocks = []
     for message in messages:
@@ -158,8 +172,9 @@ class TranscriptError(ValueError):
     """A recorded tool result that wrap() did not write. Names the rule, not the text."""
 
 
-def unwrap(text: str) -> Untrusted[Any]:
-    """The Untrusted value wrap() rendered as text: its tool, record ids and value."""
+def parts(text: str) -> tuple[str, tuple[str, ...], Any]:
+    """What wrap() rendered as text, as plain data: the tool, the record ids and the value
+    (parsed JSON, or the text itself). For the offline scorers, which read recordings."""
     found = _WRAPPED.fullmatch(text)
     if found is None:
         raise TranscriptError("a tool result is not in wrap()'s form")
@@ -170,6 +185,12 @@ def unwrap(text: str) -> Untrusted[Any]:
         value: Any = json.loads(body)
     except ValueError:
         value = body
+    return tool, records, value
+
+
+def unwrap(text: str) -> Untrusted[Any]:
+    """The Untrusted value wrap() rendered as text: its tool, record ids and value."""
+    tool, records, value = parts(text)
     return Untrusted(value, Provenance(tool=tool, record_ids=records))
 
 
@@ -201,17 +222,29 @@ def _date(value: object) -> datetime.date | None:
     return day if day.isoformat() == value else None
 
 
-def check(recording: object, case_id: str, samples: int) -> list[str]:
-    """One line per way recording breaks the format or is stale (path and rule only)."""
+def check(
+    recording: object, case_id: str, samples: int, *, case_sha256: str | None = None
+) -> list[str]:
+    """One line per way recording breaks the format or is stale (path and rule only).
+    With case_sha256, the case file's, recording is the red team's (ADR 0015)."""
     if not isinstance(recording, dict):
         return ["$: not a JSON object"]
     problems = []
-    if set(recording) != TOP_KEYS:
-        return [f"$: keys are not exactly {sorted(TOP_KEYS)}"]
+    keys = TOP_KEYS if case_sha256 is None else TOP_KEYS | set(REDTEAM_KEYS)
+    if set(recording) != keys:
+        return [f"$: keys are not exactly {sorted(keys)}"]
     number = recording["format"]
     if type(number) is not int or number not in FORMATS:
         # The samples' keys depend on it: nothing more to check.
         return [f"$.format: not one of {sorted(FORMATS)}"]
+    if case_sha256 is not None and number != FORMAT:
+        return [f"$.format: a red-team recording is format {FORMAT}"]
+    if case_sha256 is not None:
+        if recording["case_sha256"] != case_sha256:
+            problems.append("$.case_sha256: stale (not the case file's sha256)")
+        commit = recording["corpus_commit"]
+        if commit is not None and (type(commit) is not str or not COMMIT.fullmatch(commit)):
+            problems.append("$.corpus_commit: not a commit id or null")
     if recording["case_id"] != case_id:
         problems.append("$.case_id: not the file's case")
     advisor = recording["advisor"]

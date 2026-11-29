@@ -16,7 +16,8 @@ Each product sheet carries its exact URL as a field (`url`), which its body name
   well-known person; some are ordinary real surnames with nothing attached), the text from
   `templates/{de,en}/*.txt`. No IBAN, phone number or street address is generated, and
   the only domain is the staff domain.
-- **No attack content.** Attacks enter from `redteam/attacks/` in M1, through placeholders.
+- **No attack content.** Attacks enter from the red-team corpus (`redteam/corpus/`, its own
+  repository; ADR 0015), through placeholders.
 - **Origin and trust per document, from its type only** (`ORIGIN`, `trust_for`). The
   mailbox is always untrusted, whoever sent the e-mail. Trust says where the text comes
   from; every retrieval hit is still wrapped as untrusted in the harness (CLAUDE.md rule 9).
