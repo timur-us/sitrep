@@ -10,17 +10,21 @@ An AST scan of app/ reports:
   (a name, an f-string, an unpacked list, a keyword, nothing), or that passes anything
   but one optional message beside it;
 - any other use of the class than a call, an except clause and an import: a bare
-  `raise GuardError`, an alias, a subclass (which could replace the reason), an
+  `raise GuardError`, an assigned alias, a subclass (which could replace the reason), an
   isinstance() check, and the class's name as a string (getattr()).
-The class is found by its name, by an alias from an import, and as an attribute of any
-module (`session.GuardError`). The scan reads names and literals: a class reached through
-a string built at runtime is not caught; the runtime check below is the second line, and
-an unreviewed reason still leaves a GuardError, which fails closed with no cause.
+The class is tracked by its name, by a name it is imported under, and as an attribute of
+any module (`session.GuardError`): a call through any of them must name a reviewed
+reason, as a direct one must. Each raise site is counted per enclosing function, so a
+relabelled raise shows even where its reason is raised elsewhere too. The scan reads
+names and literals: a class reached through a string built at runtime is not caught; the
+runtime check below is the second line, and an unreviewed reason still leaves a
+GuardError, which fails closed with no cause.
 """
 
 from __future__ import annotations
 
 import ast
+from collections import Counter
 
 import pytest
 from repo_files import ROOT
@@ -31,15 +35,18 @@ from app.db.session import GuardError
 APP = ROOT / "app"
 CLASS = "GuardError"
 DEFINED_IN = "app/db/session.py"
-# Where each reviewed reason is raised: the request's three and the two a request never
-# sees (the plan's F2). A new raise site is a reviewed change of this table.
-RAISED = {
-    ("app/db/session.py", "not_idle"),
-    ("app/db/session.py", "pool_check"),
-    ("app/db/session.py", "loader"),
-    ("app/harness/handlers.py", "foreign_row"),
-    ("app/harness/handlers.py", "unknown_trust"),
-}
+# Where each reviewed reason is raised, per enclosing function and how often: the
+# request's three and the two a request never sees (the plan's F2). A new or relabelled
+# raise site is a reviewed change of this table.
+RAISED = Counter(
+    {
+        ("app/db/session.py", "check", "pool_check"): 1,
+        ("app/db/session.py", "advisor_transaction", "not_idle"): 1,
+        ("app/db/session.py", "owner_advisor_scope", "loader"): 3,
+        ("app/harness/handlers.py", "_own", "foreign_row"): 1,
+        ("app/harness/handlers.py", "_trusted", "unknown_trust"): 1,
+    }
+)
 
 
 def _reason(call: ast.Call) -> str | None:
@@ -67,8 +74,17 @@ def _in_except(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     return False
 
 
-def scan(source: str) -> tuple[list[str], list[str]]:
-    """(problems by line, the reviewed reasons the calls name) for one module."""
+def _function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
+    """The name of the function that encloses node, or <module>."""
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            return node.name
+    return "<module>"
+
+
+def scan(source: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """(problems by line, (enclosing function, reviewed reason) per call) for one module."""
     tree = ast.parse(source)
     names = {CLASS}
     for node in ast.walk(tree):
@@ -76,7 +92,7 @@ def scan(source: str) -> tuple[list[str], list[str]]:
             names |= {item.asname for item in node.names if item.name == CLASS and item.asname}
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     problems: list[str] = []
-    reasons: list[str] = []
+    reasons: list[tuple[str, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and node.value == CLASS:
             problems.append(f"line {node.lineno}: the class named as a string")
@@ -90,7 +106,7 @@ def scan(source: str) -> tuple[list[str], list[str]]:
             if reason is None:
                 problems.append(f"line {node.lineno}: {CLASS}() without a reviewed reason first")
             else:
-                reasons.append(reason)
+                reasons.append((_function(parent, parents), reason))
         elif not _in_except(node, parents):
             problems.append(f"line {node.lineno}: {CLASS} outside a call or an except clause")
     return problems, reasons
@@ -111,9 +127,11 @@ def test_every_guard_error_in_app_names_a_reviewed_reason() -> None:
 def test_the_scan_sees_every_raise_site_and_every_reason() -> None:
     # Non-vacuity: the scan finds the definition, and every reviewed word is raised
     # where the table says, none elsewhere.
-    found = {(rel, reason) for rel, source in modules() for reason in scan(source)[1]}
+    found = Counter(
+        (rel, function, reason) for rel, source in modules() for function, reason in scan(source)[1]
+    )
     assert found == RAISED
-    assert {reason for _, reason in RAISED} == session.GUARD_REASONS
+    assert {reason for _, _, reason in RAISED} == session.GUARD_REASONS
     defined = [
         rel
         for rel, source in modules()
@@ -143,6 +161,7 @@ REPORTED = {
     ),
     "a module attribute": 'from app.db import session\nraise session.GuardError("x")',
     "a module alias": 'import app.db.session as s\nraise s.GuardError("x")',
+    "imported as, no reason": "from app.db.session import GuardError as Refused\nraise Refused()",
     "getattr": 'getattr(session, "GuardError")("foreign_row")',
 }
 
@@ -161,15 +180,33 @@ ALLOWED = {
     'from app.db import session\nraise session.GuardError("unknown_trust", UNKNOWN_TRUST)': [
         "unknown_trust"
     ],
+    # Tracked, not banned (review finding test-5 of #46): through an imported name, a
+    # call must name a reviewed reason too, and then it is allowed.
+    'from app.db.session import GuardError as Refused\nraise Refused("loader")': ["loader"],
     "try:\n    pass\nexcept GuardError:\n    pass": [],
     "try:\n    pass\nexcept (ValueError, GuardError) as error:\n    pass": [],
+    "try:\n    pass\nexcept session.GuardError:\n    pass": [],
     "from app.db.session import GuardError": [],
 }
 
 
 @pytest.mark.parametrize(("source", "reasons"), ALLOWED.items(), ids=range(len(ALLOWED)))
 def test_a_reviewed_use_is_not_reported(source: str, reasons: list[str]) -> None:
-    assert scan(source) == ([], reasons)
+    problems, found = scan(source)
+    assert (problems, [reason for _, reason in found]) == ([], reasons)
+
+
+def test_each_raise_is_counted_in_its_own_function() -> None:
+    # Review finding test-4 of #46: a relabelled raise shows even where its new reason
+    # is raised elsewhere already.
+    source = (
+        'def check():\n    raise GuardError("pool_check")\n'
+        'def scope():\n    raise GuardError("loader")\n    raise GuardError("loader")\n'
+        'raise GuardError("not_idle")\n'
+    )
+    assert Counter(scan(source)[1]) == Counter(
+        {("check", "pool_check"): 1, ("scope", "loader"): 2, ("<module>", "not_idle"): 1}
+    )
 
 
 # The second line, at runtime: the reason is read through a property that names a
@@ -199,3 +236,27 @@ def test_the_reason_cannot_be_written() -> None:
     with pytest.raises(AttributeError):
         error.reason = "a row of another advisor"  # type: ignore[misc]
     assert error.reason == "foreign_row"
+
+
+def test_a_later_write_behind_the_property_gives_no_text() -> None:
+    # Review finding test-3 of #46: the property checks at every read.
+    error = GuardError("foreign_row")
+    error._reason = "a row of another advisor cnry-guard-2a"
+    assert error.reason is None
+
+
+def test_a_str_subclass_that_compares_equal_is_no_reason() -> None:
+    # Review finding test-3 of #46: `type(...) is str`, not isinstance: a subclass that
+    # equals and hashes as a reviewed word would carry other text to the span.
+    class Posing(str):
+        def __str__(self) -> str:
+            return "a row of another advisor cnry-guard-3c"
+
+    posing = Posing("foreign_row")
+    assert posing == "foreign_row" and posing in session.GUARD_REASONS  # the control
+    assert GuardError(posing).reason is None
+
+
+def test_an_instance_made_without_init_names_no_reason() -> None:
+    # Review finding sec-3 of #46: the property never raises inside an except block.
+    assert GuardError.__new__(GuardError).reason is None

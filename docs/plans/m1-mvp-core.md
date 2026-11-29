@@ -293,6 +293,10 @@ The rate is reported, not gated; M2 adds the bar. Invalid samples do not fail th
 - **The overall line:** `k/n (p%)` over the measurable families only, naming the excluded ones (Q4).
 - **The docs test** (corpus-marked): `redteam/results/m1.md` holds exactly that table between `<!-- redteam:<prompt version> -->` markers. It is planted-tested on fixtures and checked for non-vacuity.
 
+**Handover from 17a-1 (#46),** derived by the agent and proposed for Timur to confirm:
+- **A guard before any model call.** A request that ends at `not_idle` in the route's check before the first model call is recorded with no messages and an empty system prompt. `transcript.check()` then reports the system prompt as stale, and `scoring.bound()` reports the first message as not the case's question. So the `invalid` outcome above cannot be reached for that shape yet. 17a-2 decides how such a sample is checked; any relaxation applies to exactly that shape (status 500, error `guard`, cause `not_idle`, no replies). `tests/db/test_recorder.py` pins today's behaviour.
+- **The cause.** A sample's `cause` is a guard's reason beside the error `guard` only, and `check()` refuses any other (Timur, 2026-11-29, on #46). Red-team recordings should require format 2, since format 1 has no cause.
+
 **8. Database hygiene.**
 - **The loader flag.** `python -P -m app.db.load --attack-case <id>` (`make load RT_CASE=<id>`) loads the corpus plus that one case's documents, as `mailbox`, through `load_attack_documents()`.
 - **The status command.** `--attack-status` prints `none` or the loaded case's id, counted per advisor in the owner's scope.
@@ -581,7 +585,7 @@ M0's protocol holds unchanged:
   - 0008 (PRs 3, 7 and 14);
   - 0009 (PRs 3 and 5);
   - 0001 (PRs 10 and 13);
-  - amended 2026-11-27: 0007 (PR 17a-1); 0010, and 0014's pointer to ADR 0015 (PR 17a-2).
+  - amended 2026-11-27: 0007 (PR 17a-1); 0010, and 0014's pointer to ADR 0015 (PR 17a-2). Also 0014's format 2 in PR 17a-1 (Timur, 2026-11-29, on #46: its block is pinned to the format the recorder writes).
 - **Definition of done** as in CLAUDE.md. The runbook and README change in the PR that changes behaviour.
 - **Session report (rule 12)** in every PR description.
 

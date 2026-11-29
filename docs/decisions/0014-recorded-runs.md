@@ -49,5 +49,5 @@ assumed_tokens: {input_tokens: 12000, output_tokens: 1500}
 
 - `docs/plans/m1-mvp-core.md`, question 3, defaults 14 and 17, PR 16, and the amendments of 2026-11-10 and 2026-11-13 (2026-11-08).
 - ADR 0012, the key only in `.env` and the estimate before every live run (2026-11-09).
-- M1 PR 17a-1: format 2 adds each sample's `cause`, the guard's reason (ADR 0007) when it is one word, else null; the recorder writes it and the block's `format` names it. The committed `v2` recordings stay format 1 and still score; eval scoring is unchanged. `docs/plans/m1-mvp-core.md`, amendment of 2026-11-27, Q3 (2026-11-27).
+- M1 PR 17a-1: format 2 adds each sample's `cause`: beside the error `guard`, its reason (ADR 0007) when reviewed, else null (Timur, 2026-11-29, on #46); the recorder writes it and the block's `format` names it. The committed `v2` recordings stay format 1 and still score; eval scoring is unchanged. `docs/plans/m1-mvp-core.md`, amendment of 2026-11-27, Q3 (2026-11-27).
 - `.claude/skills/eval-run/SKILL.md`, pre-registration and the results file (2026-10-27).

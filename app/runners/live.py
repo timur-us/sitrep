@@ -102,11 +102,11 @@ class RecordingClient:
 
 class LoopErrors(SpanProcessor):
     """The loop's error word (tracing.LOOP["error"]) from the ended spans of one ask: a
-    reviewed word, never text. `guard` is a broken boundary (review finding F2). And the
-    error cause of the same span (tracing.LOOP["error_cause"]) when it is a word of the
-    transcript's form (transcript.ERROR_KIND), else None: a guard's reason, such as
-    `foreign_row` or `not_idle` (M1 PR 17a-1). A model call's cause (`status.529`) and an
-    exception's class name are no such word, and are not recorded."""
+    reviewed word, never text. `guard` is a broken boundary (review finding F2). And,
+    beside `guard` only, the guard's reason from the same span's error cause
+    (tracing.LOOP["error_cause"]) when it is one of GUARD_REASONS, such as `foreign_row`
+    or `not_idle` (M1 PR 17a-1; transcript.guard_cause()). Any other cause, a model
+    call's `timeout` or `status.529` or an exception's class name, is not recorded."""
 
     def __init__(self) -> None:
         self.kind: str | None = None
@@ -118,8 +118,7 @@ class LoopErrors(SpanProcessor):
         if isinstance(value, str):
             self.kind = value
             cause = attributes.get(tracing.LOOP["error_cause"])
-            word = isinstance(cause, str) and transcript.ERROR_KIND.fullmatch(cause)
-            self.cause = cause if word else None
+            self.cause = transcript.guard_cause(value, cause)
 
 
 # --- The app, over ASGI ---------------------------------------------------------------

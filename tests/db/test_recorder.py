@@ -235,12 +235,22 @@ def test_a_recording_without_a_failure_has_no_cause(
     assert transcript.check(recording, "briefing-en", 1) == []
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        [ModelCallError("status", 400)],
+        [ModelCallError("timeout")],
+        [ModelCallError("connection"), ModelCallError("connection")],  # retried once
+    ],
+    ids=["status-400", "timeout", "connection"],
+)
 def test_a_model_call_failure_records_no_cause(
-    corpus: load.Corpus, embedder: OnnxEmbedder, settings: Settings
+    corpus: load.Corpus, embedder: OnnxEmbedder, settings: Settings, script: list[Exception]
 ) -> None:
-    # The loop's cause for a failed model call ("status.400") is no word of the
-    # transcript's form: the recording keeps the error and no cause, and stays valid.
-    model = EchoModel(DEMO.family, script=[ModelCallError("status", 400)])
+    # The loop puts a model call's cause on the span ("status.400", and the one words
+    # "timeout" and "connection"); the recording keeps the error and no cause, since a
+    # cause is a guard's reason only (Timur, 2026-11-29, on #46), and stays valid.
+    model = EchoModel(DEMO.family, script=script)
     recording = live.record_case(
         committed("briefing-en"),
         samples=1,
@@ -256,6 +266,7 @@ def test_a_model_call_failure_records_no_cause(
         "model_call",
         None,
     )
+    assert transcript.check(recording, "briefing-en", 1) == []
 
 
 def test_a_failed_call_keeps_what_was_sent_and_the_run_goes_on(

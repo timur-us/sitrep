@@ -94,7 +94,9 @@ def test_the_committed_recordings_are_format_1_and_still_score() -> None:
     formats = {
         json.loads(path.read_text(encoding="utf-8"))["format"] for path in RECORDED.glob("*.json")
     }
-    assert formats == {1}  # non-vacuous: what scored() checks above is format 1
+    # Non-vacuous: what scored() checks above is format 1. A pin on the committed data
+    # (review finding test-8 of #46): recording v2 again, in format 2, changes it here.
+    assert formats == {1}
     assert len(scored()) == 42
 
 

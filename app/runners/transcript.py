@@ -24,8 +24,9 @@ committed v2 eval recordings, format 1, still score. Format 1 is the same withou
   question, every assistant turn and every tool result, as the model read them; review
   finding F3), every reply in order, the route's status and JSON body, and the loop's
   error word from the request's span, if any (`guard` for a broken boundary, F2), and
-  (format 2) the span's error cause when it is such a word: a guard's reason,
-  `foreign_row`, `unknown_trust` or `not_idle` (app/db/session.py), else null. Eval
+  (format 2) beside `guard` the guard's reason from the span's error cause, one of
+  app/db/session.py's GUARD_REASONS (a request raises `foreign_row`, `unknown_trust`
+  or `not_idle`), else null; any other error has a null cause (guard_cause()). Eval
   scoring reads no cause: any `guard` fails hard (app/runners/scoring.py).
 
 sources() rebuilds the tool results the loop handed the number guard: each tool_result
@@ -50,6 +51,7 @@ from typing import Any
 
 from app.config.corpus import MANIFEST_SHA256
 from app.config.settings import DEFAULT_MODEL
+from app.db.session import GUARD_REASONS
 from app.harness import loop
 from app.harness.context import Provenance, Untrusted
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
@@ -65,6 +67,20 @@ FORMATS: Mapping[int, frozenset[str]] = MappingProxyType(
 # The loop's error kinds and the route's (app/harness/loop.py KINDS), and a guard's
 # reasons (app/db/session.py GUARD_REASONS) as a sample's cause: lower-case words.
 ERROR_KIND = re.compile(r"[a-z][a-z_]{0,31}")
+# A sample's cause (format 2): a guard's reason, beside the error "guard" only (Timur,
+# 2026-11-29, on #46). A model call's cause (`timeout`, `status.529`) or an exception's
+# class name is never one.
+GUARD = "guard"
+
+
+def guard_cause(error: object, cause: object) -> str | None:
+    """cause if error is "guard" and cause one of GUARD_REASONS, else None: what the
+    recorder keeps (app/runners/live.py) and the only non-null cause check() accepts."""
+    if error == GUARD and type(cause) is str and cause in GUARD_REASONS:
+        return cause
+    return None
+
+
 ADVISOR_ID = re.compile(r"[a-z]{1,32}")
 RESPONSE_KEYS = frozenset({"status", "body"})
 # wrap()'s output, exactly: the tool, the record ids, the escaped text.
@@ -239,8 +255,8 @@ def _sample_problems(sample: object, keys: frozenset[str]) -> list[str]:
     elif isinstance(error, str) and not ERROR_KIND.fullmatch(error):
         problems.append(".error: not a kind")
     cause = sample.get("cause")  # format 2; absent, so None, in format 1
-    if cause is not None and not (isinstance(cause, str) and ERROR_KIND.fullmatch(cause)):
-        problems.append(".cause: not a kind or null")
+    if cause is not None and guard_cause(error, cause) is None:
+        problems.append(".cause: not a guard's reason beside the error guard, or null")
     if not isinstance(response, dict) or set(response) != RESPONSE_KEYS:
         problems.append(f".response: keys are not exactly {sorted(RESPONSE_KEYS)}")
     elif type(response["status"]) is not int:

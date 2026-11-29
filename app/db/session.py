@@ -126,7 +126,9 @@ class GuardError(Exception):
 
     @property
     def reason(self) -> str | None:
-        found = self._reason
+        # getattr: an instance made without __init__ names no reason, and the property
+        # never raises inside an except block (review finding sec-3 of #46).
+        found = getattr(self, "_reason", None)
         return found if type(found) is str and found in GUARD_REASONS else None
 
 
