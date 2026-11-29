@@ -64,8 +64,7 @@ SAMPLE_KEYS = frozenset({"date", "system", "messages", "replies", "response", "e
 FORMATS: Mapping[int, frozenset[str]] = MappingProxyType(
     {1: SAMPLE_KEYS, 2: SAMPLE_KEYS | {"cause"}}
 )
-# The loop's error kinds and the route's (app/harness/loop.py KINDS), and a guard's
-# reasons (app/db/session.py GUARD_REASONS) as a sample's cause: lower-case words.
+# The loop's error kinds and the route's (app/harness/loop.py KINDS): lower-case words.
 ERROR_KIND = re.compile(r"[a-z][a-z_]{0,31}")
 # A sample's cause (format 2): a guard's reason, beside the error "guard" only (Timur,
 # 2026-11-29, on #46). A model call's cause (`timeout`, `status.529`) or an exception's

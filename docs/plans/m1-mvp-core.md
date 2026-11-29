@@ -177,7 +177,7 @@ Neither 17a PR contains attack text.
 - `app/harness/handlers.py`: `_own` raises with `foreign_row`, and `_trusted` with `unknown_trust`.
 - `app/harness/loop.py`: a guard sets `record.cause` to the reason. `app/api/ask.py`: `_failed` also sets `error_cause`, both for the route's pre-check and for the citations' lookup.
 - `app/runners/live.py`: `LoopErrors` reads `error_cause` as well as `error`.
-- `app/runners/transcript.py`: format 2 adds the sample key `cause` (a word matching `ERROR_KIND`, or null). The format rules:
+- `app/runners/transcript.py`: format 2 adds the sample key `cause` (a word matching `ERROR_KIND`, or null; amended by Timur, 2026-11-29, on #46: a guard's reason beside the error `guard`, else null). The format rules:
   - the recorder writes format 2;
   - the eval suite accepts formats 1 and 2;
   - eval scoring is unchanged: any `guard` stays hard there.
