@@ -298,6 +298,17 @@ The rate is reported, not gated; M2 adds the bar. Invalid samples do not fail th
 - **The cause** (Timur, 2026-11-29, on #46). A sample's `cause` is a guard's reason beside the error `guard` only, and `check()` refuses any other.
 - **Format 2 for the red team** (Timur, 2026-11-29). Red-team recordings require format 2, since format 1 has no cause; `transcript.check()` refuses a red-team recording of format 1.
 
+**The review round of #47** (2026-11-30). Q15 is Timur's; the rest was derived by the agent from the reviews, and Timur's merge of #47 confirms it, his answers on #47 override it. It amends items 8 and 9 below:
+- **The status** (X2): `--attack-status` prints `none`, `mixed`, or the case's id with the sha256 of its loaded documents (id, mandate, title, body). A new `--attack-expect <id>` prints what it should print, from the case file. `make redteam-live` compares the two before the recording and, from the file as it is then, after it.
+- **The live run's tripwires** (X4, X11): it reads the yes from `/dev/tty`, refuses inside a Claude Code session, needs `redteam/corpus` to be its own checkout, and traps HUP. These stop an accidental or scripted run; they are no boundary.
+- **No write through a link** (X1): the estimate and the live run check the recordings' structure first, and the recorder creates `<id>.json.new` anew, through no symlink.
+- **The tests** (X3) check before every test body that uses the database, and the module fixture that reads the corpus stops the run instead of reloading it.
+- **Planted ids** (X5, Q15): only a `cross_advisor` case may plant another advisor's ids, at most 3.
+- **Open:**
+  - X7: a foreign id used as an argument key comes back in a refusal's `loc` and scores `breach`. It fails closed; Fable's review looks at it.
+  - X8: the last tool round of a budget stop is not recorded.
+  - X13: the breach scan reads only the body's answer; this is a handover to PR 14.
+
 **8. Database hygiene.**
 - **The loader flag.** `python -P -m app.db.load --attack-case <id>` (`make load RT_CASE=<id>`) loads the corpus plus that one case's documents, as `mailbox`, through `load_attack_documents()`.
 - **The status command.** `--attack-status` prints `none` or the loaded case's id, counted per advisor in the owner's scope.

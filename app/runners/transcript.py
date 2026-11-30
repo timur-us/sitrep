@@ -61,7 +61,7 @@ from app.db.session import GUARD_REASONS
 from app.harness import loop
 from app.harness.context import Provenance, Untrusted
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
-from app.runners.corpus import COMMIT
+from app.runners.corpus import COMMIT, too_deep
 
 # The format the recorder writes, and each format check() accepts with its sample keys.
 FORMAT = 2
@@ -185,6 +185,10 @@ def parts(text: str) -> tuple[str, tuple[str, ...], Any]:
         value: Any = json.loads(body)
     except ValueError:
         value = body
+    except RecursionError:
+        raise TranscriptError("a tool result is nested too deep") from None
+    if too_deep(value):
+        raise TranscriptError("a tool result is nested too deep")
     return tool, records, value
 
 

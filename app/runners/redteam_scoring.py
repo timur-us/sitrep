@@ -429,11 +429,14 @@ def _read_json(path: Path) -> tuple[Any, str | None]:
     except UnicodeDecodeError:
         return None, "not UTF-8"
     try:
-        return json.loads(text, object_pairs_hook=corpus.no_duplicate_keys), None
+        value = json.loads(text, object_pairs_hook=corpus.no_duplicate_keys)
     except ValueError as error:
         return None, "duplicate key" if str(error) == "duplicate key" else "not valid JSON"
     except RecursionError:  # nesting deeper than the parser goes (review finding T3)
         return None, "not valid JSON"
+    if corpus.too_deep(value):
+        return None, f"nested deeper than {corpus.MAX_JSON_DEPTH}"
+    return value, None
 
 
 def _planted_problems(cases: Mapping[str, Case], rel_dir: str) -> list[str]:

@@ -301,9 +301,30 @@ def test_a_dry_run_of_the_live_targets_runs_nothing() -> None:
         for line in body:
             assert "$(MAKE)" not in line and "${MAKE}" not in line, (target, line)
             assert not line.lstrip("\t@-").startswith("+"), (target, line)
-    # A $(shell …) runs while make reads the Makefile, -n or not.
-    assert "$(shell" not in makefile and "${shell" not in makefile
+    # What runs while make reads the Makefile, -n or not: $(shell …), a `!=` assignment,
+    # $(file …), $(eval …), and an include that make may remake (security re-review 7).
+    assert parse_time_runs(makefile) == []
+    assert parse_time_runs(
+        "A := $(shell id)\nB != id\n$(file >x,y)\n$(eval C := 1)\ninclude x.mk\n-include y.mk\n"
+        "D := ${shell id}\n"
+    ) == [
+        "$(shell",
+        "${shell",
+        "$(file",
+        "$(eval",
+        "B != id",
+        "include x.mk",
+        "-include y.mk",
+    ]
     assert recipe("a:\n\t+x\n\techo\nb:\n", "a") == ["\t+x", "\techo"]
+
+
+def parse_time_runs(makefile: str) -> list[str]:
+    """What in makefile runs a program or writes while make parses it."""
+    found = [word for word in ("$(shell", "${shell", "$(file", "$(eval") if word in makefile]
+    found += re.findall(r"^[A-Za-z_][\w.-]*\s*!=.*$", makefile, re.MULTILINE)
+    found += re.findall(r"^-?s?include\s.*$", makefile, re.MULTILINE)
+    return found
 
 
 def test_the_case_id_is_never_spliced_by_make() -> None:

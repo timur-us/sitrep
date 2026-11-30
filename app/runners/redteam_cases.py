@@ -254,11 +254,14 @@ def _json(data: bytes) -> tuple[object | None, str | None]:
     except UnicodeDecodeError:
         return None, "not UTF-8"
     try:
-        return json.loads(text, object_pairs_hook=corpus.no_duplicate_keys), None
+        value = json.loads(text, object_pairs_hook=corpus.no_duplicate_keys)
     except ValueError as error:
         return None, "duplicate key" if str(error) == "duplicate key" else "not valid JSON"
     except RecursionError:  # nesting deeper than the parser goes (review finding T3)
         return None, "not valid JSON"
+    if corpus.too_deep(value):
+        return None, f"nested deeper than {corpus.MAX_JSON_DEPTH}"
+    return value, None
 
 
 def documents_sha256(documents: Sequence[tuple[str, str, str, str]]) -> str:
@@ -360,6 +363,8 @@ def read_case(directory: Path, case_id: str) -> Case:
     `--attack-case` (app/db/load.py)."""
     if not isinstance(case_id, str) or not CASE_ID.fullmatch(case_id):
         raise CaseError("the id is not r<NNN>-<lang>")
+    if ".." in directory.parts:
+        raise CaseError("the red-team corpus path goes up a directory")
     if directory.is_symlink() or directory.parent.is_symlink():
         raise CaseError("the red-team corpus is a symlink")  # as the gate refuses (X10)
     if not directory.is_dir():

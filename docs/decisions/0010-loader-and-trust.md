@@ -60,6 +60,6 @@ attack_origin: mailbox
 - `docs/plans/m1-mvp-core.md`, PR 1, questions 1 and 2, defaults 5 and 12 (2026-11-08).
 - `docs/reports/m0.md`, "M1 handovers": PR 5b product sheets, PR 8 sec-1, sec-2, sec-3, sec-8 and spec-4 (2026-11-08).
 - `data/synthetic/generate.py`, `ORIGIN` and `trust_for()`, at `f866a58` (2026-11-08).
-- M1 PR 17a-2: `--attack-case` reads one red-team case from the corpus repository (ADR 0015) and `--attack-status` reports `none`, the case's id or `mixed`, per advisor in the owner's scope (2026-11-29).
+- M1 PR 17a-2: `--attack-case` reads one red-team case from the corpus repository (ADR 0015); `--attack-status` reports `none`, `mixed`, or the case's id with the sha256 of its loaded documents (id, mandate, title, body), per advisor in the owner's scope, and `--attack-expect <id>` prints what it should report, from the case file (the review of #47, 2026-11-30).
 - PostgreSQL 17, "Generated Columns" (a generated column cannot be written), https://www.postgresql.org/docs/17/ddl-generated-columns.html (accessed 2026-11-08).
 - PostgreSQL 17, "Row Security Policies" (owners bypass unless FORCE; no policy means default deny; TRUNCATE is not subject to row security), https://www.postgresql.org/docs/17/ddl-rowsecurity.html (accessed 2026-11-08).

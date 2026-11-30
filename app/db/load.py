@@ -758,7 +758,7 @@ def status_of(rows: Sequence[tuple[str, str, str, str]]) -> str:
     for document_id, *_ in rows:
         rest = document_id[len(ATTACK_ID_PREFIX) :]
         case_id, _, number = rest.rpartition("-")
-        if not CASE_ID.fullmatch(case_id) or not number.isdigit():
+        if not CASE_ID.fullmatch(case_id) or not re.fullmatch(r"[0-9]+", number):
             return "mixed"
         cases.add(case_id)
     if not cases:

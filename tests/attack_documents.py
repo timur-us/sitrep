@@ -4,9 +4,11 @@
 which the agent clone shares, and its trap puts the plain corpus back (`make load`).
 Should one survive, or arrive while a session runs, a test would read attack text. So
 the `database` session fixtures of tests/db and tests/web yield from guarded(), which
-checks at the session's start and at its end, and an autouse fixture in both conftests
-checks before every test that uses the database (refuse_before()); each stops the run
-with one fixed message. The superuser reads every advisor's rows; the count is all it
+checks at the session's start and at its end, an autouse fixture in both conftests
+checks before every test body that uses the database (refuse_before(); it runs after
+the session- and module-scoped fixtures), and tests/db/loaded_corpus.py's ensure_loaded(),
+the module fixture that reads the corpus, checks before it reads or reloads; each stops
+the run with one fixed message. The superuser reads every advisor's rows; the count is all it
 reads. Between a check and a test's own reads a case can still arrive: this narrows the
 window, it does not close it (the shared database is accepted in the plan).
 """

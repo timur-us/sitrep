@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import attack_documents
 import pytest
@@ -89,6 +90,25 @@ def test_the_check_runs_before_a_test_that_uses_the_database(
     plant()
     with pytest.raises(pytest.exit.Exception):
         attack_documents.refuse_before(request)
+
+
+def test_a_module_that_loads_the_corpus_stops_instead_of_reloading(
+    plant: Callable[[], None], tmp_path: Path, superuser: Connection
+) -> None:
+    # Re-review: a module fixture runs before the per-test check; a reload there would
+    # delete a case a live run is recording. ensure_loaded() stops the run instead.
+    from loaded_corpus import ensure_loaded
+
+    plant()
+    with pytest.raises(pytest.exit.Exception):
+        ensure_loaded(object(), tmp_path)  # type: ignore[arg-type]
+    count = superuser.execute(
+        sql.SQL("SELECT count(*) FROM {} WHERE id ILIKE %s").format(
+            sql.Identifier(names.SCHEMA, "documents")
+        ),
+        ("rt-%",),
+    ).fetchone()
+    assert count == (1,), "the planted document was removed"
 
 
 def _fixture(rel: str, name: str) -> ast.FunctionDef | None:

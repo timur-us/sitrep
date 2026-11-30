@@ -428,6 +428,45 @@ def test_a_live_run_never_writes_through_a_symlink(
     assert list(target.iterdir()) == []
 
 
+def nested(depth: int) -> Any:
+    value: Any = "x"
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_middling_nesting_is_refused_before_any_recursive_reader(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    # Re-review: 900 levels parse, then a recursive reader would raise; the readers refuse
+    # anything deeper than corpus.MAX_JSON_DEPTH first, in a recording, a case and a tool
+    # result alike.
+    from app.runners import corpus
+
+    deep = nested(900)
+    directory = fixture_suite(tmp_path, PAIR)
+    recording = json.loads(recorded(directory, "r001-en").read_text())
+    recording["samples"][0]["replies"][0]["deep"] = deep
+    write_recording(directory, f"{PROMPT_VERSION}/r001-en.json", recording)
+    (directory / "corpus" / "attacks" / "r005-en.json").write_text(json.dumps({"id": deep}))
+    sample = rt_sample(fixture("r001-de"), "x", [hits((OWN_DOCUMENT, "y"))])
+    block = sample["messages"][2]["content"][0]
+    block["content"] = block["content"].replace('"y"', json.dumps(nested(100)))
+    recording = rt_recording(
+        fixture("r001-de"), [sample], case_sha256=sha256_of(directory, "r001-de")
+    )
+    write_recording(directory, f"{PROMPT_VERSION}/r001-de.json", recording)
+    assert run(directory) == 1
+    err = capsys.readouterr().err
+    limit = f"nested deeper than {corpus.MAX_JSON_DEPTH}"
+    assert f"corpus/recorded/{PROMPT_VERSION}/r001-en.json: {limit}" in err, err
+    assert f"corpus/attacks/r005-en.json: {limit}" in err, err
+    assert "a tool result is nested too deep" in err, err
+    assert "Traceback" not in err
+    assert not corpus.too_deep(nested(corpus.MAX_JSON_DEPTH))
+    assert corpus.too_deep(nested(corpus.MAX_JSON_DEPTH + 1))
+
+
 def test_the_recorder_refuses_a_new_file_that_is_already_there(tmp_path: Path) -> None:
     from app.runners import live
 

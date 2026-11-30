@@ -193,6 +193,8 @@ def test_an_id_takes_ascii_digits_only(digits: str) -> None:
     # Review finding X9: \d would match Arabic-Indic, NKo or fullwidth digits.
     assert problems_of(_with("r001-en", ("id",), f"r{digits}-en"))[0] == "$.id: not r<NNN>-<lang>"
     assert redteam_cases.shown(f"r{digits}-en.json") == "<entry>"
+    assert redteam_cases.shown(f"v{digits}") == "<entry>"
+    assert redteam_cases.shown("v2") == "v2"
     with pytest.raises(redteam_cases.CaseError, match="not r<NNN>-<lang>"):
         redteam_cases.read_case(FIXTURES, f"r{digits}-en")
 
@@ -284,6 +286,9 @@ def test_read_case_refuses_a_symlinked_corpus(tmp_path: Path) -> None:
     (tmp_path / "linked").symlink_to(FIXTURES.parent, target_is_directory=True)
     with pytest.raises(redteam_cases.CaseError, match="symlink"):
         redteam_cases.read_case(tmp_path / "linked" / FIXTURES.name, "r001-en")
+    # A path that goes up a directory is refused before any link is followed (re-review 6).
+    with pytest.raises(redteam_cases.CaseError, match="goes up a directory"):
+        redteam_cases.read_case(FIXTURES / ".." / FIXTURES.name, "r001-en")
 
 
 def test_read_case_refuses_deep_nesting_without_a_traceback(tmp_path: Path) -> None:

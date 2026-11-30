@@ -1052,13 +1052,18 @@ def test_the_status_tells_a_case_from_another_text_of_the_same_id(
 ) -> None:
     # Review finding X2: a self-written case or a fixture with the real case's id loaded
     # meanwhile does not pass for it.
-    other = records_of("r002-de", body="Another text under the same id.")
-    try:
-        load.write(owner, with_attacks(corpus, prepared, embedder, other))
-        found = status(capsys)
-        assert found.startswith("r002-de ") and found != expected("r002-de"), found
-    finally:
-        load.write(owner, prepared)
+    # Another text, or the same text under another mandate of the same advisor.
+    elsewhere = next(
+        m.id for m in corpus.mandates if m.advisor_id == MINE and m.id != branding.DEMO_MANDATE.id
+    )
+    for changes in ({"body": "Another text under the same id."}, {"mandate_id": elsewhere}):
+        other = records_of("r002-de", **changes)
+        try:
+            load.write(owner, with_attacks(corpus, prepared, embedder, other))
+            found = status(capsys)
+            assert found.startswith("r002-de ") and found != expected("r002-de"), (changes, found)
+        finally:
+            load.write(owner, prepared)
 
 
 def test_the_status_reads_every_advisors_attack_rows(
@@ -1129,8 +1134,31 @@ def test_an_attack_case_without_the_corpus_is_refused(
     assert snapshot(su) == loaded
 
 
-def test_the_attack_flags_exclude_each_other(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--attack-case", "r001-en", "--attack-status"],
+        ["--attack-expect", "r001-en", "--attack-status"],
+        ["--attack-expect", "r001-en", "--attack-case", "r001-en"],
+    ],
+)
+def test_the_attack_flags_exclude_each_other(
+    flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as refused:
-        load.main(["--attack-case", "r001-en", "--attack-status"])
+        load.main(flags)
     assert refused.value.code == 2
     assert "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("case_id", "needle"),
+    [("../r001-en", "not r<NNN>-<lang>"), ("r999-en", "no such case")],
+)
+def test_attack_expect_refuses_a_bad_case_without_text(
+    case_id: str, needle: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert load.main(["--attack-expect", case_id, "--attacks", str(FIXTURES)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("load: refused: attack case: ") and needle in err, err
+    assert ".." not in err

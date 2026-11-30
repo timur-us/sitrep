@@ -64,6 +64,26 @@ MAX_SAMPLES = 10
 MAX_MIN_VALID = 1000
 # A red-team live run's evidence: the corpus checkout's commit (40 or 64 hex digits).
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# Lists and objects nested deeper than this are refused before any recursive reader
+# meets them (a RecursionError's traceback would be output; M1 PR 17a-2 re-review). A
+# recording nests about a dozen levels; tool arguments at most 4 (the registry's cap).
+MAX_JSON_DEPTH = 64
+
+
+def too_deep(value: object, limit: int = MAX_JSON_DEPTH) -> bool:
+    """Whether value nests lists and objects deeper than limit; iterative, so a deep value
+    cannot exhaust the stack here."""
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict | list):
+            if depth > limit:
+                return True
+            items = node.values() if isinstance(node, dict) else node
+            stack.extend((item, depth + 1) for item in items)
+    return False
+
+
 # Never in a recording, request or response, at any depth.
 # As a key, or as a value (HAR-style {"name": ..., "value": ...} and [name, value] pairs).
 CREDENTIAL_HEADERS = frozenset(

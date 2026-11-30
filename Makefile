@@ -134,7 +134,8 @@ redteam: ## The red-team gate, offline: score the recorded corpus (redteam/corpu
 
 # The red team's live run (M1 PR 17a-2): Timur's, in his own terminal, outside the agent,
 # after the estimate and a yes typed at the terminal (not piped; and never inside a
-# Claude Code session); it spends the key. Per case: load it alone, check that the
+# Claude Code session: both are tripwires against an accidental run, not boundaries);
+# it spends the key. Per case: load it alone, check that the
 # database holds exactly that case's documents (its id and the sha256 of their text, as
 # its file gives them now), record into <id>.json.new, check again, and only then replace
 # <id>.json. The database is shared with the agent clone, so a mismatch stops the run,

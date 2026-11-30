@@ -29,10 +29,7 @@ def table(name: str) -> sql.Identifier:
 
 def is_loaded(corpus: load.Corpus, embedder: OnnxEmbedder) -> bool:
     """Every corpus document and sheet is in the database, as the corpus has it (title and
-    body too, so a load from an older generator is reloaded), with a vector of this model,
-    and no attack document beside them (M1 PR 17a-2, review finding X3)."""
-    if attack_documents.attack_documents():
-        return False
+    body too, so a load from an older generator is reloaded), with a vector of this model."""
     model = (embedder.model_id, embedder.revision)
     with connect(SUPERUSER_URL) as su:
         documents = set(
@@ -61,7 +58,11 @@ def is_loaded(corpus: load.Corpus, embedder: OnnxEmbedder) -> bool:
 
 
 def ensure_loaded(embedder: OnnxEmbedder, out: Path) -> load.Corpus:
-    """The reviewed corpus, generated into out, and in the database: loaded if it is not."""
+    """The reviewed corpus, generated into out, and in the database: loaded if it is not.
+    With an attack document loaded it stops the run instead: a reload would delete a case
+    a live red-team run is recording, and a module fixture runs before the per-test check
+    (M1 PR 17a-2, review findings X3 and the re-review's first)."""
+    attack_documents.refuse_attack_documents()
     assert generate.main(["--out", str(out)]) == 0
     corpus = load.read_corpus(out)
     if not is_loaded(corpus, embedder):

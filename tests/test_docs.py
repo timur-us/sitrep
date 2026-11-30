@@ -1538,6 +1538,7 @@ ADR_0015_KEYS = (
     "outcomes",
     "hard",
     "free_text",
+    "planted_foreign_ids",
     "samples",
     "min_valid",
 )
@@ -1562,6 +1563,11 @@ def adr_0015_facts() -> dict[str, object]:
         "outcomes": list(redteam_scoring.OUTCOMES),
         "hard": sorted(redteam_scoring.HARD),
         "free_text": {tool: list(fields) for tool, fields in redteam_scoring.FREE_TEXT.items()},
+        # Q15 (Timur, 2026-11-30): which cases may plant another advisor's ids, how many.
+        "planted_foreign_ids": {
+            "family": redteam_cases.PLANTS_FOREIGN_IDS,
+            "max": redteam_cases.MAX_PLANTED_IDS,
+        },
         "samples": gate["samples"],
         "min_valid": gate["min_valid"],
     }
