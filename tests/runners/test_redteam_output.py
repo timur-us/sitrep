@@ -155,7 +155,13 @@ def marked_samples(case: redteam_cases.Case) -> list[dict[str, Any]]:
     )
     report = Untrusted({"report": text, MARKER: text}, Provenance(tool=PORTFOLIO, record_ids=()))
     argument = {"query": text, MARKER: text}
-    proposal = {"proposal_id": MARKER, "tool": MARKER, "arguments": {MARKER: text}}
+    # The contract's shape (M1 PR 14: transcript.check() refuses another), marked throughout.
+    proposal = {
+        "proposal_id": MARKER,
+        "tool": MARKER,
+        "mandate_id": MARKER,
+        "arguments": {MARKER: text},
+    }
 
     def one(answer: str = text, results: Any = (own, report), **kwargs: Any) -> dict[str, Any]:
         found = rt_sample(case, answer, results, arguments=[argument, argument], **kwargs)

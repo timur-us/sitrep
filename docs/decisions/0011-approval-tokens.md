@@ -45,7 +45,7 @@ binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
   - It holds against the model and the loop, not against SQL injection as the app role, which may update proposal state or write drafts directly, nor against a superuser (ADR 0008).
   - An unredeemed approval expires; the advisor asks again for a new proposal.
   - A non-constant-time comparison leaks bits of a sha256, not of the token.
-- **Watch:** an effect outside the database (sending, M4) needs an outbox keyed to the proposal. M2's recipient allowlist runs at redeem too. Path 4 still says "signed"; PR 14 amends it.
+- **Watch:** an effect outside the database (sending, M4) needs an outbox keyed to the proposal. M2's recipient allowlist runs at redeem too. PR 14 dropped path 4's "signed".
 
 ## Sources
 

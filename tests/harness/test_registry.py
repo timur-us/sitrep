@@ -1009,7 +1009,8 @@ def test_the_four_mvp_tools_still_register_with_the_same_schemas() -> None:
 MVP_SCHEMA_SHA256 = {
     "search_client_docs": "09d10a690951cd8c52b12c23391b7ff83fa1460b6fe9a5ce06c1c0c892f70888",
     "get_portfolio": "33f15ca6075ea09aab07003d87fdd9974056e4b94e7a1e200b98b63e6741c136",
-    "draft_email": "8312a71890b4aec45441c5d463cf1e0b8057d6d56c7c0dfb6387bb38656f487b",
+    # M1 PR 14: the body's bound is 5,000 characters (was 20,000; PR 13's handover).
+    "draft_email": "14765496382d5deb6d64c6f106b0d0d9dc171a5551467ad5163c22bd62799c21",
     "create_followup": "d2a163f2019e7dcb166d4648adc66f4d43090e52513d316689ad090cf874ee6b",
 }
 

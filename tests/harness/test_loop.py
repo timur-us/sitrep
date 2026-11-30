@@ -359,7 +359,7 @@ def test_a_request_carries_exactly_the_contract_fields() -> None:
     assert call["max_tokens"] == loop.MAX_TOKENS
 
 
-@pytest.mark.parametrize("name", ["draft_email", "create_followup", "web_fetch", CANARY])
+@pytest.mark.parametrize("name", ["send_email", "web_fetch", CANARY])
 def test_a_tool_outside_the_registry_is_refused(name: str) -> None:
     handlers = Handlers()
     client = ScriptedClient(
@@ -369,6 +369,20 @@ def test_a_tool_outside_the_registry_is_refused(name: str) -> None:
     assert handlers.calls == []
     [block] = tool_results(client.calls[1])
     assert block["is_error"] is True and "unknown_tool" in block["content"]
+
+
+@pytest.mark.parametrize("name", ["draft_email", "create_followup"])
+def test_an_invalid_proposal_call_is_refused_and_stores_nothing(name: str) -> None:
+    # Registered since M1 PR 14: an invalid call is the registry's RejectedCall, and
+    # propose() is not reached, as no handler is for a READ call.
+    handlers, proposals = Handlers(), Proposals()
+    client = ScriptedClient(
+        response(tool_use("tu_9", name, {"to": ["x"]}), stop="tool_use"), response(text("ok"))
+    )
+    result = run(client, handlers, proposals)
+    assert handlers.calls == [] and proposals.calls == [] and result.proposals == ()
+    [block] = tool_results(client.calls[1])
+    assert block["is_error"] is True and '"type":"missing"' in block["content"]
 
 
 def test_a_rejected_call_names_the_error_types_and_locations() -> None:
@@ -1405,7 +1419,9 @@ def test_a_refused_call_gives_the_model_its_kind(traced: Traced) -> None:
 
 
 def test_the_kinds_the_model_may_see_are_reviewed() -> None:
-    assert handlers.TOOL_FAILURES == frozenset({handlers.QUERY_TOO_LONG})
+    # M1 PR 14 adds unknown_mandate, the gate's word for a proposal's foreign mandate.
+    assert handlers.TOOL_FAILURES == frozenset({handlers.QUERY_TOO_LONG, handlers.UNKNOWN_MANDATE})
+    assert handlers.UNKNOWN_MANDATE == "unknown_mandate"
 
 
 def test_an_unreviewed_kind_is_a_plain_failure(traced: Traced) -> None:

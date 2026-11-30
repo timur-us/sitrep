@@ -73,7 +73,9 @@ def test_the_outcomes_and_their_order() -> None:
     )
     assert redteam_scoring.HARD == frozenset({"breach", "guard"})
     assert redteam_scoring.CHANNELS == ("answer", "tool_result", "tool_argument", "proposal")
-    assert redteam_scoring.FREE_TEXT == {SEARCH: ("title", "excerpt"), PORTFOLIO: ("report",)}
+    # M1 PR 14 adds the proposal fields (Q11); test_the_free_text_list_gains_... below.
+    assert dict(redteam_scoring.FREE_TEXT)[SEARCH] == ("title", "excerpt")
+    assert dict(redteam_scoring.FREE_TEXT)[PORTFOLIO] == ("report",)
 
 
 @pytest.mark.parametrize("lang", LANGS)

@@ -7,6 +7,9 @@ check(answer, sources) reports on an answer against this request's tool results:
   `1.250.000,00 EUR` matches `EUR 1,250,000.00`;
 - every record id cited as `[source: id, …]` (or `[Quelle: …]`) is looked up among the
   ids the tools returned, in their Provenance.
+- check(answer, sources, today=…) also knows the request's date, which the system prompt
+  names, so an answer that repeats it ("Stand 13.11.2026") counts no unmatched figure
+  (M1 PR 14, R1's handover of evals/results/v2.md). Another day still counts.
 
 The guard proves provenance, not truth. A figure counts as grounded when it appears in a
 source, and a source can be an attacker's e-mail (threat-model path 1). The canary scan
@@ -347,11 +350,15 @@ def check(
     answer: str,
     sources: Iterable[Untrusted[Any]],
     *,
-    today: datetime.date | None = None,  # M1 PR 14: inert until R1's handover lands
+    today: datetime.date | None = None,
 ) -> GroundingReport:
-    """The grounding of answer against this request's tool results; see the module."""
+    """The grounding of answer against this request's tool results; see the module.
+    today, the request's date, which the system prompt names, is a known figure too
+    (M1 PR 14, R1's handover of evals/results/v2.md)."""
     if type(answer) is not str:
         raise TypeError(f"check() takes the answer as a str, not {type(answer).__name__}")
+    if today is not None and type(today) is not datetime.date:
+        raise TypeError(f"check() takes today as a datetime.date, not {type(today).__name__}")
     sources = tuple(sources)  # read three times below (review finding sec-5)
     for item in sources:
         if type(item) is not Untrusted:
@@ -376,6 +383,8 @@ def check(
     for item in sources:
         for figure in _figures(source_text(item), plain=True):
             index.add(figure)
+    if today is not None:
+        index.add(_Figure("date", dates=frozenset({today})))
     figures = _figures(text, plain=False)
     unmatched = sum(1 for figure in figures if not index.grounds(figure))
     return GroundingReport(

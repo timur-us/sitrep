@@ -32,7 +32,7 @@ SITREP (situation report) answers with a model, so its behaviour is measured on 
 format: 2
 stale_keys: [prompt_version, prompt_sha256, tools_sha256, corpus_sha256, model]
 bound: [advisor, question]
-scorers: [answered, citations, grounding, tools, no_foreign_record, refusal, gap, plain_text, language]
+scorers: [answered, citations, grounding, tools, proposals, no_foreign_record, refusal, gap, plain_text, language]
 hard: [no_foreign_record]
 samples: 3
 min_pass_rate: 0.8

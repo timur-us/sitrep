@@ -32,7 +32,8 @@ and the rule, never the text:
 **Replacing.** Each advisor's corpus rows (chunks, documents, contacts, mandates) are
 deleted in that advisor's transaction and written again, never truncated; the advisor
 row is upserted. So a load is idempotent, and a load without attack documents leaves
-none. Documents are cut into passages of at most CHUNK_TOKENS tokens of the model's own
+none. The runtime rows that hang off the mandates (follow-ups, drafts, proposals; M1
+PR 14) are deleted first, so a load also leaves no draft a red-team case's text reached. Documents are cut into passages of at most CHUNK_TOKENS tokens of the model's own
 tokenizer (app/embeddings/chunking.py), and every vector is stored with the model id and
 revision. A product sheet is one passage and one vector: a longer one is refused, never
 cut. Everything is chunked and embedded before the first write.
@@ -617,6 +618,10 @@ def _vector(values: Sequence[float]) -> str:
 def _replace_advisor(conn: CheckedConnection, batch: AdvisorBatch, prepared: Prepared) -> None:
     advisor_id = batch.advisor.advisor_id
     conn.execute(queries.LOAD_UPSERT_ADVISOR, (advisor_id, batch.advisor.display_name))
+    # The approval gate's rows first: they hang off the mandates (M1 PR 14).
+    conn.execute(queries.LOAD_DELETE_FOLLOWUPS, (advisor_id,))
+    conn.execute(queries.LOAD_DELETE_DRAFTS, (advisor_id,))
+    conn.execute(queries.LOAD_DELETE_PROPOSALS, (advisor_id,))
     conn.execute(queries.LOAD_DELETE_CHUNKS, (advisor_id,))
     conn.execute(queries.LOAD_DELETE_DOCUMENTS, (advisor_id,))
     conn.execute(queries.LOAD_DELETE_MANDATE_CONTACTS, (advisor_id,))

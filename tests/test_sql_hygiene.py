@@ -370,13 +370,16 @@ def loader_statement_problems(statements: dict[str, str]) -> list[str]:
 def test_the_loaders_statements() -> None:
     loader = {name: value for name, value in vars(queries).items() if name.startswith("LOAD_")}
     # One upsert, five deletes, five inserts (review finding test-16: exact, both ways),
-    # and since M1 PR 17a-2 one select, the attack rows --attack-status hashes.
-    assert len(loader) == 12, sorted(loader)
+    # since M1 PR 17a-2 one select, the attack rows --attack-status hashes, and since M1
+    # PR 14 three more deletes, the runtime rows that hang off the mandates.
+    assert len(loader) == 15, sorted(loader)
     assert loader_statement_problems(loader) == []
     statement = loader["LOAD_ATTACK_DOCUMENTS"]
     assert statement.startswith("SELECT id, mandate_id, title, body FROM documents WHERE")
+    for name in ("FOLLOWUPS", "DRAFTS", "PROPOSALS"):
+        assert loader[f"LOAD_DELETE_{name}"].endswith(" WHERE advisor_id = %s"), name
     loader_calls, _ = scan(app_sources()[LOAD], LOAD, set(loader))
-    assert loader_calls == 12, loader_calls
+    assert loader_calls == 15, loader_calls
 
 
 def test_planted_loader_statements_are_caught() -> None:
