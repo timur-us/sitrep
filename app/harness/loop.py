@@ -466,6 +466,7 @@ def run(
     handlers: Mapping[str, Handler],
     model: str,
     today: datetime.date,
+    propose: object = None,  # M1 PR 14: inert until the proposal path lands
 ) -> LoopResult:
     """One advisor question through the loop on today; see the module docstring."""
     _check_inputs(question, mandate_id)

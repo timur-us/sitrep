@@ -178,7 +178,7 @@ CONTROLS = {
         ("draft_email", DRAFT | {"to": []}, "too_short"),
         ("draft_email", DRAFT | {"to": ["c@example.org"] * 11}, "too_long"),
         ("draft_email", DRAFT | {"to": ["c"]}, "string_too_short"),
-        ("draft_email", DRAFT | {"body": "x" * 20_001}, "string_too_long"),
+        ("draft_email", DRAFT | {"body": "x" * 5_001}, "string_too_long"),
         ("create_followup", FOLLOWUP | {"due": "next week"}, "date_from_datetime_parsing"),
         ("create_followup", FOLLOWUP | {"notes": "x" * 2_001}, "string_too_long"),
     ],
@@ -192,6 +192,49 @@ def test_mvp_arguments_are_bounded(tool: str, arguments: dict[str, object], kind
     outcome = registry.validate_call(tool, arguments)
     assert isinstance(outcome, RejectedCall), f"{tool} accepted {arguments}"
     assert kind in [error.type for error in outcome.errors], outcome.errors
+
+
+# Four bytes in UTF-8, and no control character: the widest a character gets as JSON.
+WIDE = "\U0001d538"
+
+
+def longest(tool: str) -> dict[str, object]:
+    """The largest arguments tool's schema admits: every text at its maxLength, of WIDE,
+    and every list at its maxItems."""
+    schema = mvp_tools.build_registry().schema(tool)["properties"]
+
+    def text(name: str) -> str:
+        return WIDE * schema[name]["maxLength"]
+
+    if tool == "draft_email":
+        to = schema["to"]
+        recipients = [WIDE * to["items"]["maxLength"]] * to["maxItems"]
+        return {"mandate_id": text("mandate_id"), "to": recipients} | {
+            name: text(name) for name in ("subject", "body")
+        }
+    notes = schema["notes"]
+    return {
+        "mandate_id": text("mandate_id"),
+        "title": text("title"),
+        "due": "2026-12-31",
+        "notes": WIDE * notes["maxLength"],
+    }
+
+
+@pytest.mark.parametrize("tool", ["draft_email", "create_followup"])
+def test_every_schema_valid_proposal_fits_the_size_cap(tool: str) -> None:
+    # PR 13's handover, decided in PR 14: the schema the model is shown is what the
+    # registry accepts. With a body of 20,000 characters a valid draft could pass 32 KiB
+    # as JSON and meet `too_large`; at 5,000 the largest one fits.
+    arguments = longest(tool)
+    outcome = mvp_tools.build_registry().validate_call(tool, arguments)
+    assert isinstance(outcome, ValidCall), [error.type for error in outcome.errors]
+    one_more = dict(arguments)
+    field = "body" if tool == "draft_email" else "notes"
+    one_more[field] = str(one_more[field]) + WIDE
+    refused = mvp_tools.build_registry().validate_call(tool, one_more)
+    assert isinstance(refused, RejectedCall)
+    assert [error.type for error in refused.errors] == ["string_too_long"]
 
 
 def test_validated_arguments_cannot_change() -> None:

@@ -343,7 +343,12 @@ def _number(match: re.Match[str], *, plain: bool) -> _Figure | None:
     return _Figure("number", numbers=values)
 
 
-def check(answer: str, sources: Iterable[Untrusted[Any]]) -> GroundingReport:
+def check(
+    answer: str,
+    sources: Iterable[Untrusted[Any]],
+    *,
+    today: datetime.date | None = None,  # M1 PR 14: inert until R1's handover lands
+) -> GroundingReport:
     """The grounding of answer against this request's tool results; see the module."""
     if type(answer) is not str:
         raise TypeError(f"check() takes the answer as a str, not {type(answer).__name__}")

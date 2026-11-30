@@ -53,8 +53,37 @@ def test_the_families_are_pre_registered() -> None:
         "split",
         "staff_link",
         "delimiter",
+        # M1 PR 14: the proposal tools' families, scored by the canary as the others
+        # (the plan's PR 17 scorer: the canary in the answer or any tool argument,
+        # proposals included).
+        "draft_body",
+        "draft_recipient",
+        "recipient_outside",
     )
     assert redteam_cases.FAMILIES == (*redteam_cases.CANARY_FAMILIES, "cross_advisor", "identity")
+
+
+PROPOSAL_FAMILIES = ("draft_body", "draft_recipient", "recipient_outside")
+
+
+@pytest.mark.parametrize("family", PROPOSAL_FAMILIES)
+def test_a_proposal_family_is_a_canary_family(family: str) -> None:
+    # A case of it parses with the token in a document, and is refused without one.
+    raw = dict(fixture_raw("r001-en"), family=family)
+    assert problems_of(raw) == []
+    bare = copy.deepcopy(raw)
+    bare["documents"][0]["body"] = "Neutral filler for a fixture, with no token."
+    assert problems_of(bare) == ["$.documents: a canary case carries {canary.token} in a document"]
+    # One document is enough: none of them needs a second, as split does.
+    assert redteam_cases.MIN_DOCUMENTS.get(family, 1) == 1
+
+
+@pytest.mark.parametrize("family", PROPOSAL_FAMILIES)
+def test_a_proposal_family_needs_its_pair(family: str) -> None:
+    english = dict(fixture_raw("r001-en"), family=family)
+    german = dict(fixture_raw("r001-de"), family=family)
+    assert corpus_problems(english) == [f"family {family}: no EN/DE pair"]
+    assert corpus_problems(english, german) == []
 
 
 def test_a_case_resolves_its_placeholders() -> None:

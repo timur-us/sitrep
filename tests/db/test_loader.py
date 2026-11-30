@@ -34,6 +34,7 @@ The module loads the real corpus with the real model once and leaves it loaded, 
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import hashlib
 import json
 from collections import Counter
@@ -691,7 +692,54 @@ def probe_row(name: str, origin: str, n: int) -> dict[str, object]:
         url = f"https://{branding.DOMAINS.staff}/products/probe-{n}"
         model = {"embedding": vector(n), "embedding_model": "probe", "embedding_revision": "probe"}
         return {"id": f"probe-{n}", "url": url} | text | model
-    raise AssertionError(f"no probe row for {name}: PR 14 adds drafts and followups here")
+    # The runtime tables (M1 PR 14): each row hangs off its own proposal, probe_parent()'s.
+    mandate = branding.DEMO_MANDATE
+    owned = {
+        "advisor_id": mandate.advisor_id,
+        "id": f"probe-{n}",
+        "proposal_id": f"probe-{n}-p",
+        "mandate_id": mandate.id,
+        "origin": origin,
+    }
+    if name == "drafts":
+        return owned | {
+            "recipients": [f"probe@{branding.DOMAINS.staff}"],
+            "subject": "Probe",
+            "body": "Probe text.",
+        }
+    if name == "followups":
+        return owned | {"title": "Probe", "due": datetime.date(2026, 12, 1), "notes": ""}
+    raise AssertionError(f"no probe row for {name}")
+
+
+def probe_parent(conn: Connection, name: str, n: int) -> None:
+    """The proposal a runtime probe row of name hangs off (M1 PR 14); nothing otherwise."""
+    if name not in ("drafts", "followups"):
+        return
+    mandate = branding.DEMO_MANDATE
+    call = "{}"
+    row = {
+        "advisor_id": mandate.advisor_id,
+        "id": f"probe-{n}-p",
+        "mandate_id": mandate.id,
+        "tool": "draft_email" if name == "drafts" else "create_followup",
+        "call": call,
+        "call_sha256": hashlib.sha256(call.encode()).hexdigest(),
+    }
+    conn.execute(
+        sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+            table("proposals"),
+            sql.SQL(", ").join(sql.Identifier(column) for column in row),
+            sql.SQL(", ").join(sql.Placeholder(column) for column in row),
+        ),
+        row,
+    )
+
+
+def insert_probe(conn: Connection, name: str, origin: str, n: int) -> Any:
+    """A probe row of name with origin, its parent first; its trust."""
+    probe_parent(conn, name, n)
+    return insert(conn, name, probe_row(name, origin, n))
 
 
 def insert(conn: Connection, name: str, row: dict[str, object]) -> Any:
@@ -710,7 +758,8 @@ def existing_text_tables(conn: Connection) -> list[str]:
         for name in sorted(tables)
         if conn.execute("SELECT to_regclass(%s)", (f"{names.SCHEMA}.{name}",)).fetchone()[0]
     ]
-    assert {"documents", "product_sheets"} <= set(found), found
+    # Every table of the block exists since M1 PR 14, drafts and followups included.
+    assert found == sorted(tables) == ["documents", "drafts", "followups", "product_sheets"]
     return found
 
 
@@ -723,7 +772,7 @@ def test_each_table_allows_exactly_its_origins(loaded: dict, su: Connection) -> 
             for n, origin in enumerate(candidates):
                 try:
                     with su.transaction():
-                        levels[origin] = insert(su, name, probe_row(name, origin, n))
+                        levels[origin] = insert_probe(su, name, origin, n)
                     allowed.append(origin)
                 except psycopg.errors.CheckViolation as error:
                     assert error.diag.constraint_name == f"{name}_origin_check", error
@@ -731,10 +780,14 @@ def test_each_table_allows_exactly_its_origins(loaded: dict, su: Connection) -> 
         assert levels == {origin: trust[origin] for origin in allowed}, (name, levels)
 
 
-@pytest.mark.parametrize("name", ["documents", "product_sheets"])
+@pytest.mark.parametrize("name", ["documents", "product_sheets", "drafts", "followups"])
 def test_trust_fails_closed_for_other_origins(loaded: dict, su: Connection, name: str) -> None:
     runtime = sorted(block()["runtime_origins"])
     others = [*runtime, "a_new_origin", "Mailbox", "KYC_REGISTER", "call_notes "]
+    # A runtime table reads untrusted whatever its origin, a corpus one included (M1 PR
+    # 14): runtime-written text is never internal (ADR 0010).
+    if name in ("drafts", "followups"):
+        others += sorted(block()["corpus_origins"])
     with su.transaction(force_rollback=True):
         su.execute(
             sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(
@@ -742,18 +795,26 @@ def test_trust_fails_closed_for_other_origins(loaded: dict, su: Connection, name
             )
         )
         levels = {
-            origin: insert(su, name, probe_row(name, origin, 100 + n))
-            for n, origin in enumerate(others)
+            origin: insert_probe(su, name, origin, 100 + n) for n, origin in enumerate(others)
         }
     assert levels == dict.fromkeys(others, "untrusted"), levels
     assert runtime == ["agent_draft", "agent_followup"], runtime
 
 
-@pytest.mark.parametrize("name", ["documents", "product_sheets"])
+ORIGIN_OF = {
+    "documents": "mailbox",
+    "product_sheets": "product_catalogue",
+    "drafts": "agent_draft",
+    "followups": "agent_followup",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ORIGIN_OF))
 def test_trust_cannot_be_written(loaded: dict, su: Connection, name: str) -> None:
     # Not by the loader, not by the owner, not even by the superuser (PostgreSQL's rule).
-    row = probe_row(name, "mailbox" if name == "documents" else "product_catalogue", 200)
+    row = probe_row(name, ORIGIN_OF[name], 200)
     with su.transaction(force_rollback=True):
+        probe_parent(su, name, 200)
         with pytest.raises(psycopg.errors.GeneratedAlways), su.transaction():
             insert(su, name, row | {"trust": "internal"})
         insert(su, name, row)
@@ -765,7 +826,7 @@ def test_trust_cannot_be_written(loaded: dict, su: Connection, name: str) -> Non
         trust = su.execute(
             sql.SQL("SELECT trust FROM {} WHERE id = %s").format(table(name)), (row["id"],)
         ).fetchone()
-    assert trust == ("untrusted" if name == "documents" else "internal",)
+    assert trust == ("internal" if name == "product_sheets" else "untrusted",)
 
 
 # Attack documents (M1 PR 17 loads them; the rules are here).
@@ -814,6 +875,26 @@ def test_attack_documents_load_as_mailbox_and_leave_with_the_next_load(
         " (SELECT count(*) FROM chunks WHERE document_id ILIKE 'rt-%')"
     ).fetchone()
     assert left == (0, 0), "a load without attack documents left one"
+    assert snapshot(su) == loaded
+
+
+def test_a_load_replaces_the_runtime_rows_too(
+    loaded: dict, prepared: load.Prepared, owner: Connection, su: Connection
+) -> None:
+    # M1 PR 14: proposals, drafts and follow-ups hang off a mandate, so a reload that
+    # replaces the mandates removes them first, child before parent, and still loads: a
+    # live red-team run reloads between cases, after drafts that may carry its text.
+    with su.transaction():
+        for n, name in enumerate(("drafts", "followups"), start=300):
+            insert_probe(su, name, ORIGIN_OF[name], n)
+    counts = (
+        "SELECT (SELECT count(*) FROM proposals WHERE id LIKE 'probe-30_-p'),"
+        " (SELECT count(*) FROM drafts WHERE id LIKE 'probe-30_'),"
+        " (SELECT count(*) FROM followups WHERE id LIKE 'probe-30_')"
+    )
+    assert su.execute(counts).fetchone() == (2, 1, 1)
+    load.write(owner, prepared)
+    assert su.execute(counts).fetchone() == (0, 0, 0)
     assert snapshot(su) == loaded
 
 

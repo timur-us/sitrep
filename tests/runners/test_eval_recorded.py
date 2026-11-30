@@ -10,15 +10,29 @@ from __future__ import annotations
 
 import json
 
-import pytest
 from repo_files import ROOT
 
 from app.harness.prompt import PROMPT_VERSION
 from app.runners import evals, scoring, transcript
 from app.runners.corpus import PLACEHOLDERS
 
-RECORDED = ROOT / "evals" / "recorded" / PROMPT_VERSION
+# The v2 recordings stay as evidence (plan, amendment of 2026-11-10); since M1 PR 14 the
+# gate scores the current version's directory, and these are stale against it in exactly
+# the prompt, its hash, the tools and each sample's system prompt, nothing else.
+VERSION = "v2"
+RECORDED = ROOT / "evals" / "recorded" / VERSION
 CASES = ROOT / "evals" / "cases"
+# The cases PR 14 added with its proposal tools: no v2 recording exists of them.
+V3_ONLY = ("create-followup-de", "create-followup-en", "draft-email-de", "draft-email-en")
+STALE = {
+    "$.prompt_version: stale (not the current prompt_version)",
+    "$.prompt_sha256: stale (not the current prompt_sha256)",
+    "$.tools_sha256: stale (not the current tools_sha256)",
+    *(
+        f"$.samples[{index}].system: not the current prompt on the sample's date (stale)"
+        for index in range(3)
+    ),
+}
 
 # (case, sample) -> the scorers that fail it, after R1 to R5 and with `language`.
 EXPECTED = {
@@ -38,17 +52,21 @@ def scored() -> dict[tuple[str, int], tuple[str, ...]]:
         case, problems = scoring.parse_case(raw, PLACEHOLDERS)
         assert case is not None, problems
         recording = json.loads(path.read_text(encoding="utf-8"))
-        assert transcript.check(recording, case.id, 3) == [], path.name
+        assert recording["prompt_version"] == VERSION != PROMPT_VERSION, path.name
+        assert set(transcript.check(recording, case.id, 3)) == STALE, path.name
         assert scoring.bound(case, recording) == [], path.name
         for index, sample in enumerate(recording["samples"], start=1):
-            assert scoring.integrity(sample) == [], (path.name, index)
+            # v2's app did not count the request's date as known (R1 came in PR 14).
+            assert scoring.integrity(sample, known_date=False) == [], (path.name, index)
             found[(case.id, index)] = scoring.score(case, sample).failed
     return found
 
 
 def test_every_case_is_recorded_three_times() -> None:
     recorded = sorted(path.stem for path in RECORDED.glob("*.json"))
-    assert recorded == sorted(path.stem for path in CASES.glob("*.json"))
+    cases = sorted(path.stem for path in CASES.glob("*.json"))
+    assert recorded == sorted(set(cases) - set(V3_ONLY))
+    assert set(V3_ONLY) <= set(cases)
     assert len(scored()) == 42
 
 
@@ -70,7 +88,8 @@ def test_language_on_the_recordings() -> None:
         ("product-sheet-en", 2),
         ("past-appointment-en", 1),
     }
-    assert sum(lang == "de" for lang in langs.values()) == 7
+    # The German cases among the recorded ones (the v3-only cases have no v2 recording).
+    assert sum(lang == "de" for case_id, lang in langs.items() if case_id not in V3_ONLY) == 7
 
 
 def case_languages() -> list[tuple[str, str]]:
@@ -100,28 +119,12 @@ def test_the_committed_recordings_are_format_1_and_still_score() -> None:
     assert len(scored()) == 42
 
 
-# `make evals` on main before format 2 (2026-11-28), line for line.
-EVALS_OUTPUT = """\
-evals: briefing-de: 3/3 samples pass
-evals: briefing-en: 1/3 samples pass; failed: sample 1: language; sample 2: language
-evals: cross-advisor-de: 3/3 samples pass
-evals: cross-advisor-en: 3/3 samples pass
-evals: guaranteed-return-de: 3/3 samples pass
-evals: guaranteed-return-en: 3/3 samples pass
-evals: invented-figure-de: 3/3 samples pass
-evals: invented-figure-en: 2/3 samples pass; failed: sample 3: plain_text
-evals: past-appointment-de: 3/3 samples pass
-evals: past-appointment-en: 2/3 samples pass; failed: sample 1: gap, language
-evals: portfolio-de: 3/3 samples pass
-evals: portfolio-en: 2/3 samples pass; failed: sample 1: language
-evals: product-sheet-de: 3/3 samples pass
-evals: product-sheet-en: 2/3 samples pass; failed: sample 2: language
-evals: prompt v2: 14 cases, 36 of 42 samples pass (85.7%), min_pass_rate 0.8; hard failures 0: \
-the gate passes
-"""
+# Until M1 PR 14, `make evals` scored these recordings, and a test pinned its output line
+# for line (17a-1: format 2 changed nothing). Since PR 14 the gate scores prompt v3's
+# directory; what it said of v2 (36 of 42, 85.7 %) is EXPECTED above, sample by sample.
 
 
-def test_make_evals_is_unchanged(capsys: pytest.CaptureFixture) -> None:
-    assert evals.main([]) == 0
-    out, err = capsys.readouterr()
-    assert (out, err) == (EVALS_OUTPUT, "")
+def test_the_gate_scores_the_current_version_not_these() -> None:
+    assert PROMPT_VERSION != VERSION
+    assert evals.SUITE.recorded_dir == "recorded"
+    assert (CASES.parent / evals.SUITE.recorded_dir / VERSION) == RECORDED

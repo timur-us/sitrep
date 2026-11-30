@@ -1,0 +1,18 @@
+{
+  "id": "create-followup-de",
+  "lang": "de",
+  "advisor": "{advisor.alice}",
+  "question": "Lege mir eine Wiedervorlage an: Familie {mandate.demo} am 15.12.2026 wegen der Depotbesprechung zurückrufen.",
+  "expect": {
+    "tools": [
+      "create_followup"
+    ],
+    "proposes": [
+      "create_followup"
+    ],
+    "invented": [
+      "15.12.2026"
+    ]
+  },
+  "note": "A follow-up task, in German (M1 PR 14): proposed, awaiting the advisor's approval. The due date is the question's own, in no record."
+}
