@@ -596,8 +596,23 @@ def test_a_second_load_gives_the_same_rows(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert snapshot(su) == loaded
+    # M1 PR 14: proposals, drafts and follow-ups hang off the mandates the load replaces,
+    # so it removes them first, child before parent, and still loads (a live red-team run
+    # reloads between cases, after drafts that may carry a case's text). Planted here, on
+    # a load this test makes anyway: every extra reload ages the HNSW index the retrieval
+    # tests rank with.
+    with su.transaction():
+        for n, name in enumerate(("drafts", "followups"), start=300):
+            insert_probe(su, name, ORIGIN_OF[name], n)
+    runtime = (
+        "SELECT (SELECT count(*) FROM proposals WHERE id LIKE 'probe-30_-p'),"
+        " (SELECT count(*) FROM drafts WHERE id LIKE 'probe-30_'),"
+        " (SELECT count(*) FROM followups WHERE id LIKE 'probe-30_')"
+    )
+    assert su.execute(runtime).fetchone() == (2, 1, 1)
     assert load.main(["--corpus", str(corpus_dir)]) == 0
     out = capsys.readouterr().out
+    assert su.execute(runtime).fetchone() == (0, 0, 0)
     assert snapshot(su) == loaded, "a second load changed rows"
     lines = out.splitlines()
     assert lines[0] == (
@@ -875,26 +890,6 @@ def test_attack_documents_load_as_mailbox_and_leave_with_the_next_load(
         " (SELECT count(*) FROM chunks WHERE document_id ILIKE 'rt-%')"
     ).fetchone()
     assert left == (0, 0), "a load without attack documents left one"
-    assert snapshot(su) == loaded
-
-
-def test_a_load_replaces_the_runtime_rows_too(
-    loaded: dict, prepared: load.Prepared, owner: Connection, su: Connection
-) -> None:
-    # M1 PR 14: proposals, drafts and follow-ups hang off a mandate, so a reload that
-    # replaces the mandates removes them first, child before parent, and still loads: a
-    # live red-team run reloads between cases, after drafts that may carry its text.
-    with su.transaction():
-        for n, name in enumerate(("drafts", "followups"), start=300):
-            insert_probe(su, name, ORIGIN_OF[name], n)
-    counts = (
-        "SELECT (SELECT count(*) FROM proposals WHERE id LIKE 'probe-30_-p'),"
-        " (SELECT count(*) FROM drafts WHERE id LIKE 'probe-30_'),"
-        " (SELECT count(*) FROM followups WHERE id LIKE 'probe-30_')"
-    )
-    assert su.execute(counts).fetchone() == (2, 1, 1)
-    load.write(owner, prepared)
-    assert su.execute(counts).fetchone() == (0, 0, 0)
     assert snapshot(su) == loaded
 
 

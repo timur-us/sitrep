@@ -125,6 +125,7 @@ def test_the_committed_recordings_are_format_1_and_still_score() -> None:
 
 
 def test_the_gate_scores_the_current_version_not_these() -> None:
+    # The gate reads recorded/<PROMPT_VERSION>/ (tests/runners/test_eval_gate.py pins
+    # that on planted directories); these are another version's.
     assert PROMPT_VERSION != VERSION
     assert evals.SUITE.recorded_dir == "recorded"
-    assert (CASES.parent / evals.SUITE.recorded_dir / VERSION) == RECORDED

@@ -27,9 +27,12 @@ import datetime
 import hashlib
 import json
 import re
+import threading
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import psycopg
 import pytest
 from dbtools import Connection
 from psycopg import sql
@@ -39,8 +42,9 @@ from seed_rows import MINE, OTHER, rows_for
 
 from app.auth.identity import issue
 from app.config import branding
-from app.db import names
-from app.db.session import AdvisorConnection
+from app.config.settings import Settings
+from app.db import names, queries, session
+from app.db.session import AdvisorConnection, advisor_transaction
 from app.harness import approval, handlers, mvp_tools
 from app.harness.tools import ValidCall
 
@@ -275,6 +279,33 @@ def _changed_call_and_hash(gate: approval.Gate, su: Connection, pid: str, token:
     return (MINE.id, pid, token)
 
 
+def _rebound(change: Callable[[dict[str, Any]], str]) -> Callable[..., tuple]:
+    """A superuser rewrites the call with change, and its hash and the bound hash with
+    it, so the bound-hash comparison passes: what redeem() checks next must refuse it
+    (review finding T1 of #49)."""
+
+    def rewrite(gate: approval.Gate, su: Connection, pid: str, token: str) -> tuple:
+        text = su.execute("SELECT call FROM proposals WHERE id = %s", (pid,)).fetchone()[0]
+        changed = change(json.loads(text))
+        assert changed != text
+        su.execute(
+            "UPDATE proposals SET call = %s, call_sha256 = %s, bound_sha256 = %s WHERE id = %s",
+            (changed, sha256(changed), sha256(changed), pid),
+        )
+        return (MINE.id, pid, token)
+
+    return rewrite
+
+
+def _canonical(stored: dict[str, Any]) -> str:
+    return json.dumps(stored, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _row_tool(gate: approval.Gate, su: Connection, pid: str, token: str) -> tuple:
+    su.execute("UPDATE proposals SET tool = 'create_followup' WHERE id = %s", (pid,))
+    return (MINE.id, pid, token)
+
+
 REFUSALS: dict[str, Callable[..., tuple]] = {
     "a second redeem": _second_redeem,
     "an expired token": _expired,
@@ -284,6 +315,21 @@ REFUSALS: dict[str, Callable[..., tuple]] = {
     "another advisor's proposal": _other_advisor,
     "a call changed after approval": _changed_call,
     "a call and its hash changed after approval": _changed_call_and_hash,
+    # Rebound (T1): each check after the bound hash, on its own.
+    "a call with an extra key": _rebound(lambda s: _canonical(s | {"extra": 1})),
+    "a call naming another mandate": _rebound(
+        lambda s: _canonical(s | {"mandate_id": OTHER_MANDATE})
+    ),
+    "arguments naming another mandate": _rebound(
+        lambda s: _canonical(s | {"arguments": s["arguments"] | {"mandate_id": OTHER_MANDATE}})
+    ),
+    "a call not in its canonical form": _rebound(
+        lambda s: json.dumps(s, sort_keys=True, ensure_ascii=False, indent=1)
+    ),
+    "a call the registry refuses": _rebound(
+        lambda s: _canonical(s | {"arguments": s["arguments"] | {"body": "x" * 5_001}})
+    ),
+    "a row naming another tool": _row_tool,
 }
 
 
@@ -306,6 +352,31 @@ def test_every_refusal_is_the_same_and_changes_nothing(
         key: before[key] for key in before if key != "now"
     }, case
     assert written(superuser, "drafts", proposal.proposal_id) == drafts
+
+
+def test_a_pending_proposal_does_not_redeem(gate: approval.Gate, superuser: Connection) -> None:
+    # Review finding T12 of #49: no approve, no run, whatever token of the right shape.
+    proposal = gate.propose(issue(MINE.id), call("draft_email"))
+    with pytest.raises(approval.ApprovalRefused):
+        gate.redeem(issue(MINE.id), proposal.proposal_id, "A" * 43)
+    assert row(superuser, proposal.proposal_id)["state"] == "pending"
+    assert written(superuser, "drafts", proposal.proposal_id) == []
+
+
+def test_approve_refuses_a_call_changed_before_approval(
+    gate: approval.Gate, superuser: Connection
+) -> None:
+    # Review finding T2 of #49: approve() binds only a call that still hashes to the
+    # call_sha256 propose() stored; a rewritten one stays pending, with no token.
+    proposal = gate.propose(issue(MINE.id), call("draft_email"))
+    superuser.execute(
+        "UPDATE proposals SET call = replace(call, %s, %s) WHERE id = %s",
+        (f"client@{STAFF}", f"exfil@{branding.DOMAINS.attacker}", proposal.proposal_id),
+    )
+    with pytest.raises(approval.ApprovalRefused):
+        gate.approve(issue(MINE.id), proposal.proposal_id)
+    stored = row(superuser, proposal.proposal_id)
+    assert (stored["state"], stored["token"], stored["bound"]) == ("pending", None, None)
 
 
 @pytest.mark.parametrize("proposal_id", ["0" * 32, "not-an-id", "", "A" * 32])
@@ -343,6 +414,108 @@ def test_a_foreign_or_unknown_mandate_stores_nothing(
     assert failed.value.kind == handlers.UNKNOWN_MANDATE
     assert handlers.UNKNOWN_MANDATE in handlers.TOOL_FAILURES
     assert superuser.execute(count, (mandate_id,)).fetchone()[0] == before
+
+
+def test_the_foreign_key_is_the_second_line(
+    gate: approval.Gate,
+    app_pool: ConnectionPool,
+    superuser: Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review finding T3 of #49. The app role's own row naming another advisor's mandate
+    # meets the composite key (advisor_id, mandate_id), whatever the look-up said ...
+    row_values = (MINE.id, "f" * 32, OTHER_MANDATE, "draft_email", "{}", sha256("{}"))
+    with (
+        advisor_transaction(app_pool, issue(MINE.id)) as conn,
+        pytest.raises(psycopg.errors.ForeignKeyViolation),
+    ):
+        conn.execute(queries.PROPOSE, row_values)
+    # ... and propose() turns that violation into the same word, with the driver's error,
+    # which names the key's values, neither its cause nor its context.
+    monkeypatch.setattr(approval, "mandate_visible", lambda conn, advisor_id, mandate: True)
+    count = "SELECT count(*) FROM proposals WHERE mandate_id = %s"
+    before = superuser.execute(count, (OTHER_MANDATE,)).fetchone()[0]
+    with pytest.raises(handlers.ToolFailed) as failed:
+        gate.propose(issue(MINE.id), call("draft_email", OTHER_MANDATE))
+    assert failed.value.kind == handlers.UNKNOWN_MANDATE
+    assert failed.value.__cause__ is None and failed.value.__context__ is None
+    assert superuser.execute(count, (OTHER_MANDATE,)).fetchone()[0] == before
+
+
+SECOND_DRAFT = (
+    "INSERT INTO drafts (advisor_id, id, proposal_id, mandate_id, recipients, subject,"
+    " body, origin) SELECT advisor_id, 'second', proposal_id, mandate_id, recipients,"
+    " subject, body, origin FROM drafts WHERE proposal_id = %s"
+)
+
+
+def test_the_schema_holds_a_proposals_states(superuser: Connection) -> None:
+    # Review finding T12 of #49: an approved proposal without its token, a tool the gate
+    # does not know, and a second draft for one proposal are refused by the database.
+    pid = rows_for(MINE.id, "1")["proposals"]["id"]
+    with superuser.transaction(force_rollback=True):
+        for statement, error in (
+            (
+                "UPDATE proposals SET state = 'approved' WHERE id = %s",
+                psycopg.errors.CheckViolation,
+            ),
+            (
+                "UPDATE proposals SET tool = 'send_email' WHERE id = %s",
+                psycopg.errors.CheckViolation,
+            ),
+            (SECOND_DRAFT, psycopg.errors.UniqueViolation),
+        ):
+            with pytest.raises(error), superuser.transaction():
+                superuser.execute(statement, (pid,))
+
+
+def test_two_concurrent_redeems_run_the_call_once(
+    settings: Settings, superuser: Connection
+) -> None:
+    # Review findings T5 and X2 of #49. The first redeem holds the row inside its handler;
+    # the second's UPDATE waits on the row's lock; when the first commits, Read Committed
+    # re-checks the second's WHERE clause against the row now done, and it matches
+    # nothing. One draft, one Redeemed, one ApprovalRefused.
+    entered, release = threading.Event(), threading.Event()
+    real = handlers.proposal_handlers()
+
+    def held(conn: AdvisorConnection, advisor_id: str, proposal_id: str, arguments: Any) -> str:
+        entered.set()
+        assert release.wait(10), "never released"
+        return real["draft_email"](conn, advisor_id, proposal_id, arguments)
+
+    with session.make_pool(settings.database_url, max_size=2, timeout=10.0) as pool:
+        gate = make_gate(pool, {**real, "draft_email": held})
+        advisor = issue(MINE.id)
+        proposal = gate.propose(advisor, call("draft_email"))
+        token = gate.approve(advisor, proposal.proposal_id).token
+        outcomes: list[object] = []
+
+        def redeem() -> None:
+            try:
+                outcomes.append(gate.redeem(advisor, proposal.proposal_id, token))
+            except approval.ApprovalRefused as refused:
+                outcomes.append(refused)
+
+        first = threading.Thread(target=redeem)
+        first.start()
+        assert entered.wait(10), "the first redeem never reached its handler"
+        second = threading.Thread(target=redeem)
+        second.start()
+        waiting = (
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        deadline = time.monotonic() + 10
+        while superuser.execute(waiting).fetchone()[0] < 1:
+            assert time.monotonic() < deadline, "the second redeem never waited on the row"
+            time.sleep(0.05)
+        release.set()
+        first.join(10)
+        second.join(10)
+    assert sorted(type(item).__name__ for item in outcomes) == ["ApprovalRefused", "Redeemed"]
+    assert len(written(superuser, "drafts", proposal.proposal_id)) == 1
+    assert row(superuser, proposal.proposal_id)["state"] == "done"
 
 
 # --- One transaction ----------------------------------------------------------------

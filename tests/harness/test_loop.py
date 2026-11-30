@@ -555,7 +555,7 @@ def test_a_proposal_call_goes_to_propose_and_runs_no_handler(block: dict[str, An
     assert proposal.arguments == block["input"]
 
 
-def test_a_proposal_is_no_source_and_counts_as_a_call() -> None:
+def test_a_proposal_is_no_source() -> None:
     # Its id is not a record: an answer citing it cites nothing the tools returned.
     client = ScriptedClient(
         response(DRAFT, stop="tool_use"),

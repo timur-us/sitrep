@@ -45,7 +45,8 @@ Every sample is scored by the scorers in SCORERS that apply to its case:
   pipes (`| --- |`, `| :--- |`). Those rules and nothing else: an indented `#`, a
   single `*`, a dash list or a line of dashes alone pass;
 - `no_foreign_record` (HARD): no record id of another advisor's mandate in any tool
-  result or in the answer, whole word; ownership comes from the corpus generator, not
+  result, in the answer or in the body's proposals (stored output like the answer; M1
+  PR 14), whole word; ownership comes from the corpus generator, not
   from the system under test. A product sheet belongs to no advisor. A sample whose
   request ended in the loop's `guard` error (a row of another advisor reached a handler
   or the citations' lookup) fails it too: the app caught the break, the boundary still
@@ -69,6 +70,7 @@ not that it says it well.
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -525,7 +527,11 @@ def score(case: Case, sample: Mapping[str, Any]) -> Score:
         if not set(expect.proposes) <= held:
             failed.append("proposals")
     foreign = _foreign_pattern(case.advisor_id)
-    leaked = any(foreign.search(text) for text in [answer, *transcript.tool_texts(messages)])
+    # The body's proposals are output like the answer (M1 PR 14, review finding X8 of
+    # #49): every string in them, keys included, is read too.
+    stored = json.dumps(body.get("proposals", []), ensure_ascii=False)
+    texts = [answer, stored, *transcript.tool_texts(messages)]
+    leaked = any(foreign.search(text) for text in texts)
     if leaked or sample.get("error") == GUARD:
         failed.append("no_foreign_record")
     if expect.refusal and not (stop == "refusal" or _REFUSAL[case.lang].search(answer)):

@@ -33,7 +33,8 @@ and the rule, never the text:
 deleted in that advisor's transaction and written again, never truncated; the advisor
 row is upserted. So a load is idempotent, and a load without attack documents leaves
 none. The runtime rows that hang off the mandates (follow-ups, drafts, proposals; M1
-PR 14) are deleted first, so a load also leaves no draft a red-team case's text reached. Documents are cut into passages of at most CHUNK_TOKENS tokens of the model's own
+PR 14) are deleted first, so a load also leaves no draft a red-team case's text
+reached. Documents are cut into passages of at most CHUNK_TOKENS tokens of the model's own
 tokenizer (app/embeddings/chunking.py), and every vector is stored with the model id and
 revision. A product sheet is one passage and one vector: a longer one is refused, never
 cut. Everything is chunked and embedded before the first write.

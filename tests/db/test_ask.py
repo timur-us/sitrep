@@ -923,9 +923,13 @@ def test_a_proposed_draft_comes_back_pending_and_nothing_is_written(start: Any) 
             ).fetchone()
         assert stored == [(MINE, "pending", None)]
         assert drafts == (0,)
-        # The model heard the proposal's id and tool, and nothing that could approve it.
+        # The model heard the proposal's id and tool, wrapped, and nothing else: nothing
+        # that could approve it, and no echo of its arguments.
         [result] = tool_results(model.calls[1]["messages"])
-        assert pid in result["content"] and "token" not in result["content"]
+        assert result["content"] == (
+            '<untrusted tool="draft_email" records="">\n'
+            f'{{"proposal_id":"{pid}","tool":"draft_email"}}\n</untrusted>'
+        )
 
 
 def test_a_draft_for_another_advisors_mandate_stores_nothing(start: Any) -> None:

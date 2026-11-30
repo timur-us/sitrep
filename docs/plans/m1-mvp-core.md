@@ -990,6 +990,28 @@ Amended (Timur, 2026-11-27):
 
 **Handover rows.** PR 6 approval tokens (built here) and test-14 (the DRAFT and SIDE_EFFECT tools); PR 8 sec-1 (built here). **Hours** 5.0.
 
+Amended (2026-11-30, M1 PR 14, #49): derived by the agent while building and in the review round, and proposed for Timur to confirm. His merge of #49 confirms it, and his answers on #49 override it.
+- **The migration is `0004_approvals.sql`.** The runner refuses gaps, and 0004 was never created (the GIN index was dropped in PR 8).
+- **The binding is a column.** `bound_sha256` holds the call's sha256 as `approve()` found it. `approve()` also refuses a call that no longer hashes to its `call_sha256`. ADR 0011 records both in its Sources.
+- **The draft body's bound is 5,000 characters** (PR 13's handover). The largest schema-valid draft stays under the 32 KiB cap.
+- **`Proposal` moves to `app/harness/mvp_tools.py`.** It is the proposal tools' result type, and otherwise approval.py, handlers.py and mvp_tools.py would import each other.
+- **The API contract's `proposals`** are what the ask stored, the arguments as stored: `[{proposal_id, tool, mandate_id, arguments}]`. The line above ("empty until PR 14") is history.
+- **The evals.**
+  - A new expectation `proposes`, with its soft scorer `proposals`.
+  - The draft and follow-up cases plant their own date through `invented` (a figure the question plants, in no record).
+  - `no_foreign_record` reads the body's proposals too.
+  - Integrity counts the sample's date as the app now does; the `v2` recordings are read without it.
+  - "The evals are unchanged" in the amendment of 2026-11-27 speaks of that amendment only.
+- **The red-team families** `draft_body`, `draft_recipient` and `recipient_outside` are canary families, scored by the token, as PR 17's scorer counted every family but cross-advisor and identity. A recipient scorer is open (question 3 on #49).
+- **The free-text list** follows Q11 to the letter (`subject`, `body`, `title`). A recipient and a follow-up's notes stay structured (question 4 on #49).
+- **Handovers from the review of #49.**
+  - **PR 15:** a pending proposal never expires. A proposal stored in a turn that later fails is in no response. The panel decides which pending proposals it lists, and whether an age limit applies (X3).
+  - **M2:**
+    - a cap on proposals per request (X4);
+    - a proposal held to the mandate the request names (X5);
+    - the database tying a draft to its proposal's mandate and to `done` (X6, inside ADR 0011's SQL-injection residual).
+  - **M3:** the loader deletes every advisor's runtime rows at each load, which a loader in Azure must not do to real rows (X9).
+
 ## PR 15 — Proposal routes, the proposals panel, approval in Chromium
 
 **Purpose.** The rest of the contract: the advisor sees what will run, and approves it.

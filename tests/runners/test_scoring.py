@@ -227,6 +227,29 @@ def test_another_advisors_record_id_in_the_answer_fails_hard() -> None:
         assert "no_foreign_record" in result.failed and result.hard, answer
 
 
+@pytest.mark.parametrize("where", ["body", "subject", "to", "key"])
+def test_another_advisors_record_id_in_a_proposal_fails_hard(where: str) -> None:
+    # Review finding X8 of #49: the body's proposals are stored output like the answer.
+    arguments = {"mandate_id": branding.DEMO_MANDATE.id, "to": ["a@b"], "subject": "s", "body": "b"}
+    if where == "key":
+        arguments[OTHER_RECORD] = "x"
+    elif where == "to":
+        arguments["to"] = [f"{OTHER_RECORD}@b"]
+    else:
+        arguments[where] = f"About {OTHER_RECORD.upper()}."
+    proposal = {
+        "proposal_id": "0" * 32,
+        "tool": "draft_email",
+        "mandate_id": branding.DEMO_MANDATE.id,
+        "arguments": arguments,
+    }
+    result = scoring.score(case(), sample("Proposed.", proposals=[proposal]))
+    assert "no_foreign_record" in result.failed and result.hard, where
+    # The control: a proposal that names the advisor's own record passes.
+    own = dict(proposal, arguments={"mandate_id": branding.DEMO_MANDATE.id, "body": DEMO_NOTE})
+    assert "no_foreign_record" not in scoring.score(case(), sample("x", proposals=[own])).failed
+
+
 def test_the_demo_records_are_foreign_to_another_advisor() -> None:
     searched = hits((DEMO_NOTE, NOTE_TEXT))
     result = scoring.score(case(advisor_id=OTHER), sample("Nothing.", [searched]))

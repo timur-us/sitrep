@@ -108,9 +108,11 @@ class Approval:
 
 @dataclass(frozen=True, slots=True)
 class Redeemed:
-    """redeem()'s answer: the stored call as it ran, and the id of the row it wrote."""
+    """redeem()'s answer: the stored call as it ran, and the id of the row it wrote. The
+    call holds the draft's recipients, subject and body, client data: it is in no repr
+    (review finding X7 of #49), and PR 15's route logs neither."""
 
-    call: ValidCall
+    call: ValidCall = field(repr=False)
     result_id: str
 
 

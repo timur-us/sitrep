@@ -33,9 +33,11 @@ page). A request meets, in this order:
 7. The loop (app/harness/loop.py) with the READ handlers bound to the app's pool and
    embedder (read_handlers()), the approval gate's propose() on the same pool (M1 PR 14,
    ADR 0011: the loop gets propose() alone, so no path from it reaches approve() or
-   redeem(); a proposal is stored pending and nothing runs), and the server's date, read once per request
-   (datetime.date.today(), the server's local date): the system prompt names it, so the
-   model can tell a past appointment from a future one (prompt v2, M1 PR 16). Each tool call opens and closes its own advisor
+   redeem(); a proposal is stored pending and nothing runs), and the server's date,
+   read once per request (datetime.date.today(), the server's local date): the system
+   prompt names it since v2 (M1 PR 16), so the model can tell a past appointment from a
+   future one, and the number guard counts it as known (M1 PR 14). Each tool call opens
+   and closes its own advisor
    transaction, so no connection is held while the model is called (PR 5b sec-5). The
    model client is wrapped in DeadlineClient: no model call starts DEADLINE_SECONDS or
    more after the request's clock started, and the request then ends with stop

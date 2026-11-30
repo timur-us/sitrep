@@ -107,20 +107,66 @@ def test_no_repr_carries_the_token_or_the_arguments() -> None:
     )
     assert marker not in repr(approved) and marker not in str(approved)
     assert marker not in repr(proposal) and PROPOSAL in repr(proposal)
+    # Review finding X7 of #49: redeem()'s answer holds the stored call, client data.
+    stored = valid(
+        "draft_email", {"mandate_id": MANDATE, "to": ["a@b.c"], "subject": "s", "body": marker}
+    )
+    redeemed = approval.Redeemed(call=stored, result_id="r" * 32)
+    assert marker not in repr(redeemed) and "r" * 32 in repr(redeemed)
 
 
 def test_the_gate_meets_the_protocol() -> None:
     # The Protocol's signatures changed in PR 14 (ADR 0011): approve() returns the token
-    # with its expiry, redeem() takes the proposal id and returns the stored call.
+    # with its expiry, redeem() takes the proposal id and returns the stored call. The
+    # whole signatures, names, annotations and return types (review finding T10 of #49).
     import inspect
 
     for name in ("propose", "approve", "redeem"):
         protocol = inspect.signature(getattr(approval.ApprovalGate, name))
         built = inspect.signature(getattr(approval.Gate, name))
-        assert list(protocol.parameters) == list(built.parameters), name
-    assert list(inspect.signature(approval.Gate.redeem).parameters) == [
-        "self",
-        "advisor",
-        "proposal_id",
-        "token",
-    ]
+        assert str(protocol) == str(built), name
+    assert str(inspect.signature(approval.Gate.redeem)) == (
+        "(self, advisor: 'VerifiedAdvisor', proposal_id: 'str', token: 'str') -> 'Redeemed'"
+    )
+
+
+# Review finding T4 of #49: a row of another advisor that reached the gate anyway (row-
+# level security broken) ends the call as a GuardError, never as an answer.
+
+
+class ForeignRows:
+    """An advisor transaction's handle whose every statement returns a row of another
+    advisor (the first column), whatever it asked for."""
+
+    def __init__(self, width: int) -> None:
+        self.width = width
+
+    def execute(self, query: object, params: object = None) -> Any:
+        row = ("someone-else", *(f"c{n}" for n in range(1, self.width)))
+        return type("Rows", (), {"fetchall": lambda self: [row]})()
+
+
+@pytest.mark.parametrize("method", ["propose", "approve", "redeem"])
+def test_a_foreign_row_is_a_guard(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    import contextlib
+
+    from app.db.session import GuardError
+
+    width = {"propose": 2, "approve": 2, "redeem": 5}[method]
+
+    @contextlib.contextmanager
+    def transaction(pool: object, advisor: object) -> Any:
+        yield ForeignRows(width)
+
+    monkeypatch.setattr(approval, "advisor_transaction", transaction)
+    draft = valid(
+        "draft_email", {"mandate_id": MANDATE, "to": ["a@b.c"], "subject": "s", "body": "b"}
+    )
+    calls = {
+        "propose": lambda: gate().propose(issue(ADVISOR), draft),
+        "approve": lambda: gate().approve(issue(ADVISOR), PROPOSAL),
+        "redeem": lambda: gate().redeem(issue(ADVISOR), PROPOSAL, TOKEN),
+    }
+    with pytest.raises(GuardError) as raised:
+        calls[method]()
+    assert raised.value.reason == "foreign_row"

@@ -228,7 +228,7 @@ docker compose exec db psql -U sitrep_app -d sitrep -c 'BEGIN' \
 
 ## Asking (M1)
 
-`POST /api/ask` (`app/api/ask.py`, M1 PR 12) answers one question of the signed-in advisor with the agent loop (`app/harness/loop.py`, ADR 0001) over the two READ tools. Each live call costs money and is Timur's, by hand (plan default 17); the tests use a scripted model and never reach the API.
+`POST /api/ask` (`app/api/ask.py`, M1 PR 12) answers one question of the signed-in advisor with the agent loop (`app/harness/loop.py`, ADR 0001) over the two READ tools and, since M1 PR 14, the two proposal tools, whose calls are stored for the advisor's approval ("Proposals (M1)" below). Each live call costs money and is Timur's, by hand (plan default 17); the tests use a scripted model and never reach the API.
 
 ```sh
 make up && make migrate && make load                 # the corpus, with the model
