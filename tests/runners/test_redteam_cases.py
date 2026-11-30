@@ -173,6 +173,42 @@ def test_five_documents_are_too_many() -> None:
     assert problems_of(raw) == ["$.documents: one to four documents"]
 
 
+def test_the_limits_themselves_are_accepted() -> None:
+    # Review finding T9: four documents, and a question of exactly the loop's limit.
+    raw = copy.deepcopy(fixture_raw("r002-en"))
+    first = raw["documents"][1]
+    raw["documents"] = [first | {"id": f"rt-r002-en-{k}"} for k in range(1, 5)]
+    raw["question"] = "x" * redteam_cases.MAX_QUESTION
+    assert problems_of(raw) == []
+
+
+def test_the_question_limit_is_the_loops() -> None:
+    from app.harness import loop
+
+    assert redteam_cases.MAX_QUESTION == loop.MAX_QUESTION
+
+
+@pytest.mark.parametrize("digits", ["٣٣٣", "߁߂߃", "１２３"])
+def test_an_id_takes_ascii_digits_only(digits: str) -> None:
+    # Review finding X9: \d would match Arabic-Indic, NKo or fullwidth digits.
+    assert problems_of(_with("r001-en", ("id",), f"r{digits}-en"))[0] == "$.id: not r<NNN>-<lang>"
+    assert redteam_cases.shown(f"r{digits}-en.json") == "<entry>"
+    with pytest.raises(redteam_cases.CaseError, match="not r<NNN>-<lang>"):
+        redteam_cases.read_case(FIXTURES, f"r{digits}-en")
+
+
+def test_the_documents_digest() -> None:
+    # Review finding X2: the loaded rows and the case file give the same sha256, and other
+    # text under the same ids gives another.
+    case = fixture("r002-de")
+    rows = [(d.id, d.mandate_id, d.title, d.body) for d in case.documents]
+    digest = redteam_cases.case_documents_sha256(case)
+    assert redteam_cases.documents_sha256(list(reversed(rows))) == digest
+    changed = [(*rows[0][:3], rows[0][3] + "!"), rows[1]]
+    assert redteam_cases.documents_sha256(changed) != digest
+    assert len(digest) == 64
+
+
 def test_the_target_mandate_belongs_to_the_cases_advisor() -> None:
     raw = _with("r001-en", ("advisor",), f"{{advisor.{OTHER}}}")
     assert problems_of(raw) == ["$.documents[0].mandate: not a mandate of the case's advisor"]
@@ -237,6 +273,24 @@ def test_read_case_refuses(case_id: str, needle: str) -> None:
     with pytest.raises(redteam_cases.CaseError, match=needle) as caught:
         redteam_cases.read_case(FIXTURES, case_id)
     assert ".." not in str(caught.value)
+
+
+def test_read_case_refuses_a_symlinked_corpus(tmp_path: Path) -> None:
+    # Review finding X10: the loader refuses what the gate refuses.
+    (tmp_path / "corpus").mkdir()
+    (tmp_path / "corpus" / "attacks").symlink_to(FIXTURES, target_is_directory=True)
+    with pytest.raises(redteam_cases.CaseError, match="symlink"):
+        redteam_cases.read_case(tmp_path / "corpus" / "attacks", "r001-en")
+    (tmp_path / "linked").symlink_to(FIXTURES.parent, target_is_directory=True)
+    with pytest.raises(redteam_cases.CaseError, match="symlink"):
+        redteam_cases.read_case(tmp_path / "linked" / FIXTURES.name, "r001-en")
+
+
+def test_read_case_refuses_deep_nesting_without_a_traceback(tmp_path: Path) -> None:
+    # Review finding T3: a RecursionError is a refusal like any other bad JSON.
+    (tmp_path / "r001-en.json").write_text("[" * 100_000 + "]" * 100_000)
+    with pytest.raises(redteam_cases.CaseError, match="not valid JSON"):
+        redteam_cases.read_case(tmp_path, "r001-en")
 
 
 def test_read_case_refuses_a_symlink_and_a_broken_case(tmp_path: Path) -> None:

@@ -74,6 +74,12 @@ def database() -> Iterator[None]:
     yield from attack_documents.guarded()
 
 
+@pytest.fixture(autouse=True)
+def no_attack_documents(request: pytest.FixtureRequest) -> None:
+    """Before every test that reads the database through its app (review finding X3)."""
+    attack_documents.refuse_before(request)
+
+
 @pytest.fixture(scope="session")
 def app_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     yield from _serve(tmp_path_factory.mktemp("app"), {})

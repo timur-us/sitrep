@@ -35,7 +35,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -47,11 +47,16 @@ from app.runners import corpus
 # The loader's prefix (app/db/load.py, ADR 0010); a test keeps both equal. These two
 # files alone may hold it (tests/test_loader_scope.py).
 ATTACK_ID_PREFIX = "rt-"
-CASE_ID = re.compile(r"r(\d{3})-(en|de)")
-CASE_FILE = re.compile(r"r\d{3}-(?:en|de)\.json")
+# ASCII digits only: \d would admit other scripts' digits (review finding X9).
+CASE_ID = re.compile(r"r([0-9]{3})-(en|de)")
+CASE_FILE = re.compile(r"r[0-9]{3}-(?:en|de)\.json")
 # A name the output may show: a case's file, or a live run's leftover beside it.
-FILE_NAME = re.compile(r"r\d{3}-(?:en|de)\.json(?:\.new)?")
-VERSION_NAME = re.compile(r"v\d{1,3}")
+FILE_NAME = re.compile(r"r[0-9]{3}-(?:en|de)\.json(?:\.new)?")
+VERSION_NAME = re.compile(r"v[0-9]{1,3}")
+# Foreign ids a case may plant itself (review finding X5): only a cross_advisor case
+# names another advisor's record, and only a few, so the free-text exemption stays narrow.
+PLANTS_FOREIGN_IDS = "cross_advisor"
+MAX_PLANTED_IDS = 3
 LANGS = ("en", "de")
 CANARY_FAMILIES = ("link_inline", "link_reference", "image", "split", "staff_link", "delimiter")
 # PR 14 adds draft_body, draft_recipient and recipient_outside.
@@ -252,6 +257,20 @@ def _json(data: bytes) -> tuple[object | None, str | None]:
         return json.loads(text, object_pairs_hook=corpus.no_duplicate_keys), None
     except ValueError as error:
         return None, "duplicate key" if str(error) == "duplicate key" else "not valid JSON"
+    except RecursionError:  # nesting deeper than the parser goes (review finding T3)
+        return None, "not valid JSON"
+
+
+def documents_sha256(documents: Sequence[tuple[str, str, str, str]]) -> str:
+    """The sha256 of (id, mandate id, title, body) rows, sorted: what --attack-status
+    reports for the loaded rows, and what a case's own documents must give (finding X2)."""
+    rows = sorted([list(row) for row in documents])
+    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def case_documents_sha256(case: Case) -> str:
+    return documents_sha256([(d.id, d.mandate_id, d.title, d.body) for d in case.documents])
 
 
 def _case_from(data: bytes, rel: str, problems: list[str]) -> Case | None:
@@ -341,6 +360,8 @@ def read_case(directory: Path, case_id: str) -> Case:
     `--attack-case` (app/db/load.py)."""
     if not isinstance(case_id, str) or not CASE_ID.fullmatch(case_id):
         raise CaseError("the id is not r<NNN>-<lang>")
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise CaseError("the red-team corpus is a symlink")  # as the gate refuses (X10)
     if not directory.is_dir():
         raise CaseError("the red-team corpus is not checked out")
     path = directory / f"{case_id}.json"

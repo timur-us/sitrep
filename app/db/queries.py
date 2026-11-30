@@ -169,8 +169,11 @@ LOAD_INSERT_CHUNK = (
     " embedding_model, embedding_revision) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
 )
 # --attack-status (M1 PR 17a-2): the advisor's documents whose id starts with the
-# attack-id prefix, bound as the LIKE pattern (no wildcard is in the prefix), any case.
-LOAD_ATTACK_DOCUMENT_IDS = "SELECT id FROM documents WHERE lower(id) LIKE %s ORDER BY id"
+# attack-id prefix, bound as the LIKE pattern (no wildcard is in the prefix), any case;
+# their text is hashed, never printed.
+LOAD_ATTACK_DOCUMENTS = (
+    "SELECT id, mandate_id, title, body FROM documents WHERE lower(id) LIKE %s ORDER BY id"
+)
 # The global product sheets, in a transaction of their own after the advisors.
 LOAD_DELETE_PRODUCT_SHEETS = "DELETE FROM product_sheets"
 LOAD_INSERT_PRODUCT_SHEET = (

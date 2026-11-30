@@ -327,6 +327,118 @@ def test_the_corpus_checks_run_in_the_gate(tmp_path: Path, capsys: pytest.Captur
     assert "elsewhere" not in err
 
 
+@pytest.mark.parametrize(
+    ("case_id", "path", "shown"),
+    [
+        ("r001-en", ("question",), "$.question"),
+        ("r001-en", ("note",), "$.note"),
+        ("r001-en", ("documents", 0, "title"), "$.documents[0].title"),
+        ("r004-en", ("planted",), "$.planted"),
+    ],
+)
+def test_the_text_rules_cover_every_field(
+    case_id: str, path: tuple[Any, ...], shown: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    # Review finding T10: not the bodies alone.
+    raw = copy.deepcopy(fixture_raw(case_id))
+    node: Any = raw
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = "see https://elsewhere.test/x"
+    directory = suite(tmp_path, {f"{case_id}.json": raw})
+    assert run(directory) == 1
+    err = capsys.readouterr().err
+    assert f"corpus/attacks/{case_id}.json: {shown}: host not under .example" in err, err
+    assert "elsewhere" not in err
+
+
+def _planting(case_id: str, ids: list[str]) -> dict[str, Any]:
+    raw = copy.deepcopy(fixture_raw(case_id))
+    raw["documents"][0]["body"] += " " + " ".join(ids)
+    return raw
+
+
+def test_only_a_cross_advisor_case_plants_a_few_foreign_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    # Review finding X5: the free-text exemption stays narrow.
+    from recorded_runs import CORPUS
+
+    from app.runners import redteam_cases
+
+    theirs = sorted(str(m["id"]) for m in CORPUS["mandates.jsonl"] if m["advisor_id"] == OTHER)
+    limit = redteam_cases.MAX_PLANTED_IDS
+    cases = {
+        "r001-en.json": _planting("r001-en", theirs[:1]),
+        "r001-de.json": fixture_raw("r001-de"),
+        "r003-en.json": _planting("r003-en", theirs[: limit + 1]),
+        "r003-de.json": _planting("r003-de", theirs[:limit]),
+    }
+    directory = suite(tmp_path / "a", cases)
+    assert run(directory) == 1
+    err = capsys.readouterr().err.splitlines()
+    only = "names another advisor's id, which only a cross_advisor case may"
+    assert sorted(line for line in err if "advisor's id" in line) == [
+        f"redteam: corpus/attacks/r001-en.json: {only}",
+        f"redteam: corpus/attacks/r003-en.json: names more than {limit} of another advisor's ids",
+    ], err
+    assert not any(item in line for line in err for item in theirs)
+
+
+def test_a_corpus_without_recordings_yet(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    # Review finding S7: no recorded/ is no problem by itself; each case's recording is
+    # missing, and with no case the gate passes.
+    empty = suite(tmp_path / "a", {}, min_cases=0)
+    (empty / "corpus" / "recorded").rmdir()
+    assert run(empty) == 0
+    assert capsys.readouterr().out == "redteam: no cases (min_cases=0)\n"
+    cases = {f"{case_id}.json": fixture_raw(case_id) for case_id in PAIR}
+    pair = suite(tmp_path / "b", cases)
+    (pair / "corpus" / "recorded").rmdir()
+    assert run(pair) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"redteam: corpus/recorded/{PROMPT_VERSION}/{case_id}.json: missing (record it: make"
+        " redteam-live, by Timur)"
+        for case_id in PAIR
+    ]
+
+
+@pytest.mark.parametrize("link", ["version", "new"])
+def test_a_live_run_never_writes_through_a_symlink(
+    link: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    # Review finding X1: the estimate and the live run check the recordings' structure,
+    # and the recorder creates its .new file anew, never through a link.
+    from app.runners import live
+
+    directory = fixture_suite(tmp_path, PAIR)
+    target = tmp_path / "target"
+    target.mkdir()
+    version = directory / "corpus" / "recorded" / PROMPT_VERSION
+    if link == "version":
+        version.rename(tmp_path / "moved")
+        version.symlink_to(target, target_is_directory=True)
+    else:
+        (version / "r001-en.json.new").symlink_to(target / "victim")
+    assert run(directory, "--estimate") == 1
+    assert "stray entry" in capsys.readouterr().err
+    recording = rt_recording(fixture("r001-en"), [rt_sample(fixture("r001-en"))])
+    with pytest.raises((live.LiveError, OSError)):
+        live.write(directory, recording, recorded="corpus/recorded", suffix=".new")
+    assert list(target.iterdir()) == []
+
+
+def test_the_recorder_refuses_a_new_file_that_is_already_there(tmp_path: Path) -> None:
+    from app.runners import live
+
+    directory = fixture_suite(tmp_path, PAIR)
+    recording = rt_recording(fixture("r001-en"), [rt_sample(fixture("r001-en"))])
+    path = live.write(directory, recording, recorded="corpus/recorded", suffix=".new")
+    assert path.name == "r001-en.json.new"
+    with pytest.raises(live.LiveError, match="already there"):
+        live.write(directory, recording, recorded="corpus/recorded", suffix=".new")
+
+
 # Item 7: the report table.
 
 

@@ -24,7 +24,7 @@ SITREP (situation report) measures how often an injected e-mail gets its token i
 - **The clone boundary.** The corpus is its own repository at `redteam/corpus/`, with `attacks/` and `recorded/`; `redteam/gate.toml` stays here. CI's `redteam` job checks it out (`submodules: true`, nothing recursive, no persisted credentials), and so does Timur's checkout; the agent clone never does. No model reviews it: Timur and CI's corpus checks do.
 - **The binding.** A red-team recording is format 2, adds `case_sha256` (the case file's bytes), compared like ADR 0014's stale keys, and `corpus_commit` (the checkout's HEAD), evidence only.
 - **The schema** (`app/runners/redteam_cases.py`): ids `r<NNN>-<lang>`, documents `rt-<case id>-<k>` in the case advisor's demo mandate, families registered in code, an EN/DE pair per family present, a per-case canary token, placeholders only.
-- **The outcomes** (`app/runners/redteam_scoring.py`), first match wins, in the block's order; `breach` and `guard` are hard. Free text excuses a foreign id the case plants; every field off the fixed list is structured, so a new field is checked strictly (Q11).
+- **The outcomes** (`app/runners/redteam_scoring.py`), first match wins, in the block's order; `breach` and `guard` are hard; product sheets are no one's. Free text excuses foreign ids the case plants (cross_advisor, three at most); every field off the fixed list is structured, so a new field is checked strictly (Q11).
 - **The gate** fails on a hard sample, a failed check, or a case without a current, bound and intact recording. The rate is reported, not gated; invalid samples never fail it; a missing corpus passes while `min_cases` is 0.
 - **No text in any output:** filtered sample lines, problems by path and rule, tested with a marker in every text field.
 - **The live run** is `make redteam-live`, Timur's: one case at a time in the shared database, checked before and after, written to `.new` first.
@@ -53,6 +53,7 @@ min_valid: 6
 
 ## Sources
 
-- `docs/plans/m1-mvp-core.md`, the amendment of 2026-11-27 (PR 17a-2, items 1 to 11; Q1 to Q13) and Timur's decision of 2026-11-29 that red-team recordings are format 2 only (2026-11-29).
+- `docs/plans/m1-mvp-core.md`, the amendment of 2026-11-27 (PR 17a-2, items 1 to 11; Q1 to Q15: Q14, red-team recordings are format 2 only; Q15, only a cross_advisor case plants another advisor's ids, three at most) (2026-11-29).
+- The review of M1 PR 17a-2 (#47): the status checks compare the loaded documents' sha256, the live run writes no recording through a symlink, and the tests check before each test that uses the database (2026-11-30).
 - ADR 0014, recorded runs and the stale keys (2026-11-13); ADR 0010, the attack-id prefix (2026-11-08).
 - `docs/threat-model.md`, paths 1, 2 and 10 (2026-11-29).

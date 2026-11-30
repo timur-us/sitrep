@@ -445,6 +445,7 @@ It is a text check (layer 2); the boundary is the uninitialised clone.
 | Q12 | An ADR for the clone boundary | Yes (2026-11-28). ADR 0015 records the corpus move, both the clone boundary and the binding; ADR 0014 points to it |
 | Q13 | Is every guard hard in the red-team gate? | Yes (2026-11-29, on #46, after Fable's review). Every `guard` is hard, `not_idle` included; `invalid` covers the error `database` and the other loop errors. It amends item 4 of 17a-2, and no relaxation of `check()` or `bound()` is needed for a guard before any model call |
 | Q14 | Do red-team recordings require format 2? | Yes (2026-11-29). Format 1 has no cause, so the red-team check refuses it; the evals still read formats 1 and 2 |
+| Q15 | Which cases may plant another advisor's ids in their own text (review finding X5 on #47)? | Only a `cross_advisor` case, and at most 3 (2026-11-30). The corpus checks refuse any other, so the free-text exemption of item 4 stays narrow |
 
 ## Defaults that shape every PR
 

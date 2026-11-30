@@ -60,6 +60,13 @@ def database() -> Iterator[None]:
     yield from attack_documents.guarded()
 
 
+@pytest.fixture(autouse=True)
+def no_attack_documents(request: pytest.FixtureRequest) -> None:
+    """Before every test that uses the database, not only at the session's ends: a live
+    red-team run may load a case while a session runs (review finding X3)."""
+    attack_documents.refuse_before(request)
+
+
 @pytest.fixture
 def superuser(database: None) -> Iterator[Connection]:
     with connect(SUPERUSER_URL, autocommit=True) as conn:

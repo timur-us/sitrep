@@ -355,12 +355,29 @@ def write(
     directory: Path, recording: Mapping[str, Any], *, recorded: str = "recorded", suffix: str = ""
 ) -> Path:
     """recording as `<recorded>/<prompt version>/<case id>.json<suffix>` under the suite
-    directory (the red team's: `corpus/recorded/…/<id>.json.new`)."""
+    directory (the red team's: `corpus/recorded/…/<id>.json.new`). With a suffix, no
+    directory on the way may be a symlink and the file is created anew, never through a
+    link (O_EXCL, O_NOFOLLOW): the corpus is a repository of its own (review finding X1)."""
     name = f"{recording['case_id']}.json{suffix}"
     path = directory / recorded / PROMPT_VERSION / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(recording, ensure_ascii=False, indent=1)
-    path.write_text(text + "\n", encoding="utf-8")
+    text = json.dumps(recording, ensure_ascii=False, indent=1) + "\n"
+    if not suffix:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+    step = directory
+    for part in (*Path(recorded).parts, PROMPT_VERSION):
+        step = step / part
+        if step.is_symlink():
+            raise LiveError("a directory of the recordings is a symlink")
+        step.mkdir(exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        handle = os.open(path, flags, 0o644)
+    except FileExistsError:
+        raise LiveError("a .new recording is already there; delete it first") from None
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(text)
     return path
 
 

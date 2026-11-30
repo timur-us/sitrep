@@ -40,11 +40,13 @@ cut. Everything is chunked and embedded before the first write.
 **Attack documents** enter only through load_attack_documents() and the attacks argument
 of prepare(): ids with the prefix, into a target mandate that exists in the corpus, under
 that mandate's advisor, as mailbox whatever the case says. One red-team case at a time
-(M1 PR 17a-2): `--attack-case <id>` (`make load RT_CASE=<id>`, inside `make redteam-live`
-only) loads the corpus and that one case's documents, read and checked by
-app/runners/redteam_cases.py from the red-team corpus (`redteam/corpus/attacks/`, never
-in the agent clone). `--attack-status` prints `none`, the loaded case's id, or `mixed`,
-from each advisor's attack ids in the owner's scope. A plain load removes them all.
+(M1 PR 17a-2): `--attack-case <id>` (`make redteam-live` calls it; by hand, `make load
+RT_CASE=<id>`, never with RT_CASE exported) loads the corpus and that one case's
+documents, read and checked by app/runners/redteam_cases.py from the red-team corpus
+(`redteam/corpus/attacks/`, never in the agent clone). `--attack-status` prints `none`,
+`mixed`, or the loaded case's id with the sha256 of its documents, from each advisor's
+attack rows in the owner's scope; `--attack-expect <id>` prints what it should print for
+that case, from its file. A plain load removes them all.
 
 The local loader only: the image carries neither data/ nor the model (M3).
 """
@@ -77,7 +79,13 @@ from app.embeddings.chunking import TokenCounter, chunk
 from app.embeddings.model_files import ModelFileError
 from app.embeddings.onnx import EmbedderError, OnnxEmbedder
 from app.runners import corpus as runner_corpus
-from app.runners.redteam_cases import CASE_ID, CaseError, read_case
+from app.runners.redteam_cases import (
+    CASE_ID,
+    CaseError,
+    case_documents_sha256,
+    documents_sha256,
+    read_case,
+)
 from data.synthetic import generate
 
 CORPUS = generate.DEFAULT_OUT
@@ -742,10 +750,12 @@ def attack_case_documents(directory: Path, case_id: str, corpus: Corpus) -> tupl
     return load_attack_documents(records, corpus)
 
 
-def status_of(ids: Sequence[str]) -> str:
-    """`none` without attack documents, the case id when all are one case's, else `mixed`."""
+def status_of(rows: Sequence[tuple[str, str, str, str]]) -> str:
+    """`none` without attack documents; `<case id> <sha256>` when all are one case's, the
+    sha256 over their (id, mandate, title, body), so a case of the same id with other text
+    does not pass for it (review finding X2); else `mixed`."""
     cases = set()
-    for document_id in ids:
+    for document_id, *_ in rows:
         rest = document_id[len(ATTACK_ID_PREFIX) :]
         case_id, _, number = rest.rpartition("-")
         if not CASE_ID.fullmatch(case_id) or not number.isdigit():
@@ -753,19 +763,27 @@ def status_of(ids: Sequence[str]) -> str:
         cases.add(case_id)
     if not cases:
         return "none"
-    return cases.pop() if len(cases) == 1 else "mixed"
+    if len(cases) > 1:
+        return "mixed"
+    return f"{cases.pop()} {documents_sha256(rows)}"
+
+
+def attack_expected(directory: Path, case_id: str) -> str:
+    """What --attack-status prints once case_id alone is loaded, from its file now."""
+    case = read_case(directory, case_id)
+    return f"{case.id} {case_documents_sha256(case)}"
 
 
 def attack_status(url: str) -> str:
     """Which red-team case the database holds, counted per advisor in the owner's scope."""
-    found: list[str] = []
+    found: list[tuple[str, str, str, str]] = []
     pattern = ATTACK_ID_PREFIX.casefold() + "%"
     with connect(url, autocommit=True) as conn:
         become_owner(conn)
 
         def collect(advisor_id: str) -> None:
-            rows = conn.execute(queries.LOAD_ATTACK_DOCUMENT_IDS, (pattern,)).fetchall()
-            found.extend(str(row[0]) for row in rows)
+            rows = conn.execute(queries.LOAD_ATTACK_DOCUMENTS, (pattern,)).fetchall()
+            found.extend((str(a), str(b), str(c), str(d)) for a, b, c, d in rows)
 
         _each_advisor(conn, [person.id for person in branding.ADVISORS], collect)
     return status_of(found)
@@ -783,12 +801,24 @@ def main(argv: list[str] | None = None) -> int:
         "--attack-case", metavar="ID", help="also load this one red-team case (make redteam-live)"
     )
     attack.add_argument(
-        "--attack-status", action="store_true", help="print none, the loaded case's id, or mixed"
+        "--attack-status",
+        action="store_true",
+        help="print none, the loaded case's id and its documents' sha256, or mixed",
+    )
+    attack.add_argument(
+        "--attack-expect", metavar="ID", help="print what --attack-status should print for ID"
     )
     args = parser.parse_args(argv)
     # As in app/db/migrate.py: an old, unprefixed URL is not read, and is named.
     for notice in ignored_url_notices(os.environ):
         print(f"load: {notice}", file=sys.stderr)
+    if args.attack_expect is not None:
+        try:
+            print(attack_expected(args.attacks, args.attack_expect))
+        except CaseError as refused:
+            print(f"load: refused: attack case: {refused}", file=sys.stderr)
+            return 1
+        return 0
     if args.attack_status:
         try:
             print(attack_status(Settings(_env_file=None).migration_database_url))

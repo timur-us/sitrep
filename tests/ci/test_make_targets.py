@@ -32,21 +32,35 @@ REDTEAM = [
     f"{UV_RUN} python -P -m app.runners.redteam",
     f"{UV_RUN} python -P -m pytest -m redteam_corpus tests/redteam_corpus",
 ]
-# make redteam-live (item 8 of 17a-2), Timur's: its key commands, in this order.
+# make redteam-live (item 8 of 17a-2), Timur's: its key commands, in this order. A
+# status check compares the loaded documents with the case file's (id and sha256), and a
+# failed one stops the run before the move (review findings X2, T16); the yes comes from
+# the terminal, never from a pipe, and never inside a Claude Code session (X4).
+STOP = "exit 1; }"
 REDTEAM_LIVE = [
+    "set -eu",
+    'test -z "${CLAUDECODE:-}" || {',
+    "test -e redteam/corpus/.git || {",
     f"{UV_RUN} python -P -m app.runners.redteam --estimate",
-    "read -r answer",
-    'test "$answer" = yes',
+    "read -r answer < /dev/tty",
+    'test "$answer" = yes || {',
     "git -C redteam/corpus rev-parse HEAD",
     f'trap \'[ -z "$new" ] || rm -f "$new"; {LOAD}\' EXIT',
-    "trap 'exit 130' INT TERM",
+    "trap 'exit 130' INT TERM HUP",
     "for path in redteam/corpus/attacks/*.json; do",
     'new="$dest.new"',
+    f'expected="$({LOAD} --attack-expect "$id")"',
     f'{LOAD} --attack-case "$id"',
-    f'test "$({LOAD} --attack-status)" = "$id"',
+    f'test "$({LOAD} --attack-status)" = "$expected" || {{',
+    STOP,
     f'{UV_RUN} python -P -m app.runners.redteam --live --yes --case "$id" --corpus-commit "$commit"',
-    f'test "$({LOAD} --attack-status)" = "$id"',
+    f'loaded="$({LOAD} --attack-status)"',
+    f'expected="$({LOAD} --attack-expect "$id")"',
+    'test "$loaded" = "$expected" || {',
+    STOP,
     'mv -f "$new" "$dest"',
+    'new=""',
+    "done",
 ]
 # The download (ADR 0005): curl's first argument skips ~/.curlrc; https only, redirects
 # included; the URL and the target come from model_files, never from the Makefile.
@@ -253,6 +267,15 @@ def test_the_red_team_live_run_keeps_its_order() -> None:
         positions.append(found)
     assert -1 not in positions, [c for c, p in zip(REDTEAM_LIVE, positions, strict=True) if p < 0]
     assert positions == sorted(positions), list(zip(REDTEAM_LIVE, positions, strict=True))
+    # Each status check stops the run on its own line, before the move (review T16).
+    checks = [
+        line
+        for line in out.splitlines()
+        if line.lstrip().startswith("test ") and ("--attack-status" in line or '"$loaded"' in line)
+    ]
+    assert len(checks) == 2, checks
+    for line in checks:
+        assert "|| {" in line and line.rstrip(" \\").rstrip(";").endswith(STOP), line
 
 
 def recipe(makefile: str, target: str) -> list[str]:
@@ -271,12 +294,15 @@ def test_a_dry_run_of_the_live_targets_runs_nothing() -> None:
     # `make -n` still runs a line that names $(MAKE) or starts with "+": the live run must
     # have neither, so the tests' dry runs print its commands and run none of them.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    for target in ("redteam-live", "load", "redteam"):
+    # With the prerequisites `make -n redteam-live` expands (review finding X11).
+    for target in ("redteam-live", "load", "redteam", "model", "data"):
         body = recipe(makefile, target)
         assert body, f"{target} has no recipe"
         for line in body:
             assert "$(MAKE)" not in line and "${MAKE}" not in line, (target, line)
             assert not line.lstrip("\t@-").startswith("+"), (target, line)
+    # A $(shell …) runs while make reads the Makefile, -n or not.
+    assert "$(shell" not in makefile and "${shell" not in makefile
     assert recipe("a:\n\t+x\n\techo\nb:\n", "a") == ["\t+x", "\techo"]
 
 

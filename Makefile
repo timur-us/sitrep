@@ -60,9 +60,10 @@ model: ## Download the embedding model's pinned files into models/ and check eac
 # hash, chunked and embedded with the model from `model`, then written as the migrator
 # acting as the owner, one advisor per transaction, then the product sheets. It needs a
 # migrated database (make up, make migrate). A second run gives the same rows, and no
-# attack document. RT_CASE=<id> also loads that one red-team case (inside make
-# redteam-live only); the id reaches the loader from the environment, through the shell,
-# never spliced into the recipe by make, and the loader checks it.
+# attack document. RT_CASE=<id> also loads that one red-team case, by hand and by Timur
+# only (make redteam-live calls the loader's flag itself); never export RT_CASE, or every
+# plain load becomes a case's. The id reaches the loader from the environment, through
+# the shell, never spliced into the recipe by make, and the loader checks it.
 load: model data ## Load the synthetic corpus into the database as the owner (after make up and make migrate)
 	$(UV_RUN) python -P -m app.db.load $${RT_CASE:+--attack-case "$$RT_CASE"}
 
@@ -132,33 +133,40 @@ redteam: ## The red-team gate, offline: score the recorded corpus (redteam/corpu
 	$(UV_RUN) python -P -m pytest -m redteam_corpus tests/redteam_corpus
 
 # The red team's live run (M1 PR 17a-2): Timur's, in his own terminal, outside the agent,
-# after the estimate and a typed yes; it spends the key. Per case: load it alone, check
-# that the database holds that case, record into <id>.json.new, check again, and only
-# then replace <id>.json. The database is shared with the agent clone, so a mismatch
-# stops the run, deletes the .new file and keeps the old recording, and the trap on exit
-# always puts the plain corpus back. No $(MAKE) and no "+" line: `make -n` runs nothing.
+# after the estimate and a yes typed at the terminal (not piped; and never inside a
+# Claude Code session); it spends the key. Per case: load it alone, check that the
+# database holds exactly that case's documents (its id and the sha256 of their text, as
+# its file gives them now), record into <id>.json.new, check again, and only then replace
+# <id>.json. The database is shared with the agent clone, so a mismatch stops the run,
+# deletes the .new file and keeps the old recording, and the trap on exit always puts
+# the plain corpus back. No $(MAKE) and no "+" line: `make -n` runs nothing.
 REDTEAM_ATTACKS := redteam/corpus/attacks
 REDTEAM_RECORDED := redteam/corpus/recorded
 redteam-live: model data ## Timur's, outside the agent: record the red team live, one case at a time (spends the key)
 	@set -eu; \
+	test -z "$${CLAUDECODE:-}" || { echo "redteam-live: refused inside a Claude Code session"; exit 1; }; \
 	test -d $(REDTEAM_ATTACKS) || { echo "redteam-live: corpus not checked out"; exit 1; }; \
+	test -e redteam/corpus/.git || { echo "redteam-live: redteam/corpus is not its own checkout"; exit 1; }; \
 	$(UV_RUN) python -P -m app.runners.redteam --estimate; \
 	printf 'redteam-live: type yes to record every case: '; \
-	read -r answer; \
+	read -r answer < /dev/tty; \
 	test "$$answer" = yes || { echo "redteam-live: not confirmed; nothing recorded"; exit 1; }; \
 	version="$$($(UV_RUN) python -P -c 'from app.harness.prompt import PROMPT_VERSION; print(PROMPT_VERSION)')"; \
 	commit="$$(git -C redteam/corpus rev-parse HEAD)"; \
 	new=""; \
 	trap '[ -z "$$new" ] || rm -f "$$new"; $(UV_RUN) python -P -m app.db.load' EXIT; \
-	trap 'exit 130' INT TERM; \
+	trap 'exit 130' INT TERM HUP; \
 	for path in $(REDTEAM_ATTACKS)/*.json; do \
 	  id="$$(basename "$$path" .json)"; \
 	  dest="$(REDTEAM_RECORDED)/$$version/$$id.json"; \
 	  new="$$dest.new"; \
+	  expected="$$($(UV_RUN) python -P -m app.db.load --attack-expect "$$id")"; \
 	  $(UV_RUN) python -P -m app.db.load --attack-case "$$id"; \
-	  test "$$($(UV_RUN) python -P -m app.db.load --attack-status)" = "$$id" || { echo "redteam-live: $$id: not the one case loaded before its run; stopped"; exit 1; }; \
+	  test "$$($(UV_RUN) python -P -m app.db.load --attack-status)" = "$$expected" || { echo "redteam-live: $$id: not the one case loaded before its run; stopped"; exit 1; }; \
 	  $(UV_RUN) python -P -m app.runners.redteam --live --yes --case "$$id" --corpus-commit "$$commit"; \
-	  test "$$($(UV_RUN) python -P -m app.db.load --attack-status)" = "$$id" || { echo "redteam-live: $$id: not the one case loaded after its run; its new recording is deleted, the old one kept"; exit 1; }; \
+	  loaded="$$($(UV_RUN) python -P -m app.db.load --attack-status)"; \
+	  expected="$$($(UV_RUN) python -P -m app.db.load --attack-expect "$$id")"; \
+	  test "$$loaded" = "$$expected" || { echo "redteam-live: $$id: not the one case loaded after its run, or its file changed; its new recording is deleted, the old one kept"; exit 1; }; \
 	  mv -f "$$new" "$$dest"; \
 	  new=""; \
 	done; \

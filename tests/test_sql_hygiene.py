@@ -370,10 +370,11 @@ def loader_statement_problems(statements: dict[str, str]) -> list[str]:
 def test_the_loaders_statements() -> None:
     loader = {name: value for name, value in vars(queries).items() if name.startswith("LOAD_")}
     # One upsert, five deletes, five inserts (review finding test-16: exact, both ways),
-    # and since M1 PR 17a-2 one select, the attack ids --attack-status reads.
+    # and since M1 PR 17a-2 one select, the attack rows --attack-status hashes.
     assert len(loader) == 12, sorted(loader)
     assert loader_statement_problems(loader) == []
-    assert loader["LOAD_ATTACK_DOCUMENT_IDS"].startswith("SELECT id FROM documents WHERE")
+    statement = loader["LOAD_ATTACK_DOCUMENTS"]
+    assert statement.startswith("SELECT id, mandate_id, title, body FROM documents WHERE")
     loader_calls, _ = scan(app_sources()[LOAD], LOAD, set(loader))
     assert loader_calls == 12, loader_calls
 

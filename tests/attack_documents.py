@@ -2,10 +2,13 @@
 
 `make redteam-live` loads one red-team case's `rt-` documents into the Compose database,
 which the agent clone shares, and its trap puts the plain corpus back (`make load`).
-Should one survive, a test would read attack text. So the `database` session fixtures of
-tests/db and tests/web yield from guarded(): the check runs at the session's start and
-at its end, and stops the run with one fixed message. The superuser reads every
-advisor's rows; the count is all it reads.
+Should one survive, or arrive while a session runs, a test would read attack text. So
+the `database` session fixtures of tests/db and tests/web yield from guarded(), which
+checks at the session's start and at its end, and an autouse fixture in both conftests
+checks before every test that uses the database (refuse_before()); each stops the run
+with one fixed message. The superuser reads every advisor's rows; the count is all it
+reads. Between a check and a test's own reads a case can still arrive: this narrows the
+window, it does not close it (the shared database is accepted in the plan).
 """
 
 from __future__ import annotations
@@ -46,3 +49,12 @@ def guarded() -> Iterator[None]:
     refuse_attack_documents()
     yield
     refuse_attack_documents()
+
+
+def refuse_before(request: pytest.FixtureRequest) -> None:
+    """For an autouse fixture: the check before each test that uses the `database` fixture
+    (set up first, so a missing database fails with its own message): a live red-team run
+    may load a case while a session runs (review finding X3)."""
+    if "database" in request.fixturenames:
+        request.getfixturevalue("database")
+        refuse_attack_documents()

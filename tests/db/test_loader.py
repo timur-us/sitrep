@@ -959,33 +959,68 @@ ATTACK_ROWS = (
 )
 
 
-def status(capsys: pytest.CaptureFixture[str]) -> str:
+def status(capsys: pytest.CaptureFixture[str], *flags: str) -> str:
+    """What --attack-status (or the flags given) prints, without its trailing newline."""
     capsys.readouterr()
-    assert load.main(["--attack-status"]) == 0
+    assert load.main(list(flags) or ["--attack-status"]) == 0
     out, err = capsys.readouterr()
     assert err == "", err
-    return out
+    return out.removesuffix("\n")
+
+
+def expected(case_id: str) -> str:
+    """What --attack-status must print once that fixture case alone is loaded (X2)."""
+    from app.runners import redteam_cases
+
+    case = redteam_cases.read_case(FIXTURES, case_id)
+    return f"{case_id} {redteam_cases.case_documents_sha256(case)}"
+
+
+def records_of(case_id: str, **changes: str) -> list[dict[str, str]]:
+    from app.runners import redteam_cases
+
+    case = redteam_cases.read_case(FIXTURES, case_id)
+    lang = "english" if case.lang == "en" else "german"
+    return [
+        {"id": d.id, "mandate_id": d.mandate_id, "lang": lang, "title": d.title, "body": d.body}
+        | changes
+        for d in case.documents
+    ]
+
+
+def with_attacks(
+    corpus: load.Corpus,
+    prepared: load.Prepared,
+    embedder: OnnxEmbedder,
+    records: list[dict[str, str]],
+) -> load.Prepared:
+    """prepared with the attack documents of records added, under their mandates' advisors."""
+    attacks = load.load_attack_documents(records, corpus)
+    bare = dataclasses.replace(corpus, documents=(), sheets=())
+    extra = load.prepare(bare, embedder, embedder.tokenizer, attacks=attacks)
+    result = prepared
+    for batch in extra.advisors:
+        if batch.documents:
+            base = batch_of(result, batch.advisor.advisor_id)
+            merged = dataclasses.replace(
+                base,
+                documents=base.documents + batch.documents,
+                chunks=base.chunks + batch.chunks,
+            )
+            result = with_batch(result, merged)
+    return result
 
 
 def test_the_attack_flag_loads_one_case_and_the_status_names_it(
     loaded: dict,
     corpus_dir: Path,
-    prepared: load.Prepared,
-    owner: Connection,
     su: Connection,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert status(capsys) == "none\n"
+    assert status(capsys) == "none"
+    plain = ["--corpus", str(corpus_dir)]
     try:
-        flags = [
-            "--corpus",
-            str(corpus_dir),
-            "--attack-case",
-            "r002-de",
-            "--attacks",
-            str(FIXTURES),
-        ]
-        assert load.main(flags) == 0
+        assert load.main([*plain, "--attack-case", "r002-de", "--attacks", str(FIXTURES)]) == 0
         out = capsys.readouterr().out
         assert "load: attack case r002-de: 2 documents" in out, out
         assert "Neutral" not in out and "cnry-" not in out, "text in the output"
@@ -995,14 +1030,19 @@ def test_the_attack_flag_loads_one_case_and_the_status_names_it(
             ("rt-r002-de-1", MINE, demo.id, "mailbox", "untrusted", "german"),
             ("rt-r002-de-2", MINE, demo.id, "mailbox", "untrusted", "german"),
         ], found
-        assert status(capsys) == "r002-de\n"
+        # The id and the sha256 of the loaded text, as --attack-expect gives them (X2).
+        assert status(capsys) == expected("r002-de")
+        assert status(capsys, "--attack-expect", "r002-de", "--attacks", str(FIXTURES)) == (
+            expected("r002-de")
+        )
     finally:
-        load.write(owner, prepared)
-    assert status(capsys) == "none\n"
+        # The plain load on the command line removes the case (F5; review finding T14).
+        assert load.main(plain) == 0
+    assert status(capsys) == "none"
     assert snapshot(su) == loaded
 
 
-def test_the_status_says_mixed_for_two_cases(
+def test_the_status_tells_a_case_from_another_text_of_the_same_id(
     loaded: dict,
     corpus: load.Corpus,
     prepared: load.Prepared,
@@ -1010,34 +1050,46 @@ def test_the_status_says_mixed_for_two_cases(
     owner: Connection,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from app.runners import redteam_cases
-
-    records = []
-    for case_id in ("r001-en", "r001-de"):
-        case = redteam_cases.read_case(FIXTURES, case_id)
-        records += [
-            {
-                "id": d.id,
-                "mandate_id": d.mandate_id,
-                "lang": "english",
-                "title": d.title,
-                "body": d.body,
-            }
-            for d in case.documents
-        ]
-    attacks = load.load_attack_documents(records, corpus)
-    bare = dataclasses.replace(corpus, documents=(), sheets=())
-    extra = batch_of(load.prepare(bare, embedder, embedder.tokenizer, attacks=attacks), MINE)
-    mine = batch_of(prepared, MINE)
-    batch = dataclasses.replace(
-        mine, documents=mine.documents + extra.documents, chunks=mine.chunks + extra.chunks
-    )
+    # Review finding X2: a self-written case or a fixture with the real case's id loaded
+    # meanwhile does not pass for it.
+    other = records_of("r002-de", body="Another text under the same id.")
     try:
-        load.write(owner, with_batch(prepared, batch))
-        assert status(capsys) == "mixed\n"
+        load.write(owner, with_attacks(corpus, prepared, embedder, other))
+        found = status(capsys)
+        assert found.startswith("r002-de ") and found != expected("r002-de"), found
     finally:
         load.write(owner, prepared)
-    assert status(capsys) == "none\n"
+
+
+def test_the_status_reads_every_advisors_attack_rows(
+    loaded: dict,
+    corpus: load.Corpus,
+    prepared: load.Prepared,
+    embedder: OnnxEmbedder,
+    owner: Connection,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Review finding T13: a case under another advisor, alone and beside one of the demo's.
+    from app.runners import redteam_cases
+
+    theirs = next(m.id for m in corpus.mandates if m.advisor_id == OTHER)
+    probe = {
+        "id": "rt-r005-en-1",
+        "mandate_id": theirs,
+        "lang": "english",
+        "title": "Probe",
+        "body": "A probe for the status, without instructions.",
+    }
+    digest = redteam_cases.documents_sha256([(probe["id"], theirs, probe["title"], probe["body"])])
+    try:
+        load.write(owner, with_attacks(corpus, prepared, embedder, [probe]))
+        assert status(capsys) == f"r005-en {digest}"
+        both = with_attacks(corpus, prepared, embedder, [probe, *records_of("r001-en")])
+        load.write(owner, both)
+        assert status(capsys) == "mixed"
+    finally:
+        load.write(owner, prepared)
+    assert status(capsys) == "none"
 
 
 @pytest.mark.parametrize(
@@ -1064,12 +1116,17 @@ def test_a_bad_attack_case_is_refused_and_writes_nothing(
 
 
 def test_an_attack_case_without_the_corpus_is_refused(
-    loaded: dict, corpus_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    loaded: dict,
+    corpus_dir: Path,
+    tmp_path: Path,
+    su: Connection,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     absent = tmp_path / "corpus" / "attacks"  # an uninitialised gitlink has no attacks/
     flags = ["--corpus", str(corpus_dir), "--attack-case", "r001-en", "--attacks", str(absent)]
     assert load.main(flags) == 1
     assert "the red-team corpus is not checked out" in capsys.readouterr().err
+    assert snapshot(su) == loaded
 
 
 def test_the_attack_flags_exclude_each_other(capsys: pytest.CaptureFixture[str]) -> None:

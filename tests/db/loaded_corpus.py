@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import attack_documents
 from dbtools import SUPERUSER_URL
 from psycopg import sql
 
@@ -28,7 +29,10 @@ def table(name: str) -> sql.Identifier:
 
 def is_loaded(corpus: load.Corpus, embedder: OnnxEmbedder) -> bool:
     """Every corpus document and sheet is in the database, as the corpus has it (title and
-    body too, so a load from an older generator is reloaded), with a vector of this model."""
+    body too, so a load from an older generator is reloaded), with a vector of this model,
+    and no attack document beside them (M1 PR 17a-2, review finding X3)."""
+    if attack_documents.attack_documents():
+        return False
     model = (embedder.model_id, embedder.revision)
     with connect(SUPERUSER_URL) as su:
         documents = set(
