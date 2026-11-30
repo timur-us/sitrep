@@ -19,7 +19,9 @@ unreachable from app/ request code, "with the same scan as for issue()"
   and the loader;
 - any string that says SET ROLE outside app/db/migrate.py, which composes the one
   statement the migrator and the loader run (PR 1 review sec-3);
-- the attack-id prefix in a string outside app/db/load.py (PR 1 review sec-8);
+- the attack-id prefix in a string outside app/db/load.py and app/runners/redteam_cases.py,
+  and its name ATTACK_ID_PREFIX outside those two files (PR 1 review sec-8; M1 PR 17a-2:
+  the red-team case schema checks its documents' ids, and a test keeps both values equal);
 - a call of OnnxEmbedder or load_tokenizer with any argument outside app/embeddings/:
   the files= and directory= seams are for tests (PR 4 review sec-7).
 
@@ -60,6 +62,10 @@ MIGRATOR_URL_FILES = frozenset({"app/config/settings.py", MIGRATE, LOAD})
 SET_ROLE = re.compile(r"\bSET\s+ROLE\b", re.IGNORECASE)
 # The prefix as a word start: "rt-" after a letter or digit (start-, port-) is not it.
 PREFIX = re.compile(r"(?<![a-z0-9])rt-", re.IGNORECASE)
+# The two files that hold the prefix (M1 PR 17a-2): the loader, and the red-team case
+# schema, which request code never imports.
+REDTEAM_CASES = "app/runners/redteam_cases.py"
+PREFIX_FILES = frozenset({LOAD, REDTEAM_CASES})
 EMBEDDER_FACTORIES = frozenset({"OnnxEmbedder", "load_tokenizer"})
 EMBEDDINGS = "app/embeddings/"
 # Review finding sec-1: the names that reach the owner without saying "migration URL",
@@ -71,6 +77,9 @@ OWNER_NAMES = {
     "MIGRATOR_ROLE": frozenset({NAMES, SETTINGS, SESSION, MIGRATE}),
     "OWNER_ROLE": frozenset({NAMES, SESSION, MIGRATE}),
 }
+# The attack-id prefix's name, where it is defined and used (M1 PR 17a-2), checked the way
+# the owner path's names are.
+GUARDED_NAMES = {**OWNER_NAMES, "ATTACK_ID_PREFIX": PREFIX_FILES}
 MIGRATE_MODULE = "app.db.migrate"
 MIGRATE_IMPORTERS = frozenset({LOAD})
 CONNECT_HELPER_FILES = frozenset({MIGRATE, LOAD})
@@ -178,7 +187,7 @@ def scan(source: str, rel: str) -> tuple[list[str], Counter[str]]:
                 }
 
         # The owner path's other names (review finding sec-1): each where it is used today.
-        for name, homes in OWNER_NAMES.items():
+        for name, homes in GUARDED_NAMES.items():
             if isinstance(node, ast.FunctionDef) and node.name == name:
                 kind = "defines"
             elif isinstance(node, ast.alias) and name in (node.name, node.asname):
@@ -270,8 +279,8 @@ def scan(source: str, rel: str) -> tuple[list[str], Counter[str]]:
                 else:
                     found.append(f"{where}: a string says SET ROLE")
             if PREFIX.search(text):
-                if rel == LOAD:
-                    seen["prefix in load.py"] += 1
+                if rel in PREFIX_FILES:
+                    seen[f"prefix in {rel}"] += 1
                 else:
                     found.append(f"{where}: a string holds the attack-id prefix")
 
@@ -318,7 +327,9 @@ def test_the_owner_path_is_unreachable_from_request_code() -> None:
     for rel in sorted(MIGRATOR_URL_FILES):
         assert seen[f"{MIGRATOR_URL} in {rel}"] >= 1, (rel, seen)
     assert seen["SET ROLE in migrate.py"] >= 1, seen
-    assert seen["prefix in load.py"] >= 1, seen
+    for rel in sorted(PREFIX_FILES):
+        assert seen[f"prefix in {rel}"] >= 1, (rel, seen)
+        assert seen[f"ATTACK_ID_PREFIX in {rel}"] >= 1, (rel, seen)
     assert seen[f"OnnxEmbedder() in {LOAD}"] == 1, seen
     # Review finding sec-1: the owner path's other names, each where it belongs.
     assert seen[f"become_owner in {MIGRATE}"] >= 2, seen  # the definition and run()'s call
@@ -422,6 +433,15 @@ PLANTED = [
     ("app/harness/x.py", "PREFIX = 'rt-'\n", "attack-id prefix"),
     ("app/harness/x.py", "x = f'RT-{n}'\n", "attack-id prefix"),
     ("app/harness/x.py", "re.compile('^rt-')\n", "attack-id prefix"),
+    ("app/runners/redteam_scoring.py", "x = 'rt-'\n", "attack-id prefix"),
+    ("app/runners/live.py", "x = f'rt-{case}-1'\n", "attack-id prefix"),
+    (
+        "app/harness/x.py",
+        "from app.runners.redteam_cases import ATTACK_ID_PREFIX\n",
+        "imports ATTACK_ID_PREFIX",
+    ),
+    ("app/api/x.py", "redteam_cases.ATTACK_ID_PREFIX\n", ".ATTACK_ID_PREFIX"),
+    ("app/api/x.py", "ATTACK_ID_PREFIX = 'x'\n", "ATTACK_ID_PREFIX used"),
     # The embedder's seams.
     ("app/harness/x.py", "OnnxEmbedder(directory=d)\n", "OnnxEmbedder() with arguments"),
     ("app/harness/x.py", "onnx.OnnxEmbedder(files=f)\n", "OnnxEmbedder() with arguments"),
@@ -444,7 +464,7 @@ def test_the_sanctioned_uses_pass() -> None:
         "from app.db.connect import CheckedConnection, connect\n"
         "from app.db.migrate import MigrationError, become_owner\n"
         "from app.embeddings.onnx import OnnxEmbedder\n"
-        "PREFIX = 'rt-'\n"
+        "ATTACK_ID_PREFIX = 'rt-'\n"
         "def run(url):\n"
         "    with connect(url, autocommit=True) as conn:\n"
         "        become_owner(conn)\n"
@@ -456,7 +476,11 @@ def test_the_sanctioned_uses_pass() -> None:
     )
     found, seen = scan(load, LOAD)
     assert found == [], found
-    assert seen["scope calls"] == 1 and seen["prefix in load.py"] == 1, seen
+    assert seen["scope calls"] == 1 and seen[f"prefix in {LOAD}"] == 1, seen
+    cases = "ATTACK_ID_PREFIX = 'rt-'\ndef document_id(c, k):\n    return f'{ATTACK_ID_PREFIX}{c}-{k}'\n"
+    found, seen = scan(cases, REDTEAM_CASES)
+    assert found == [] and seen[f"prefix in {REDTEAM_CASES}"] == 1, (found, seen)
+    assert seen[f"ATTACK_ID_PREFIX in {REDTEAM_CASES}"] == 2, seen
     session = (
         '"""The pool; owner_advisor_scope() for the loader, after SET ROLE."""\n'
         "def owner_advisor_scope(conn, advisor_id):\n"

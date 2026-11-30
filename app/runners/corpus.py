@@ -1,18 +1,20 @@
 """Shared runner for the eval and red-team gates, offline.
 
-A suite directory holds `gate.toml`, the case directory (`cases/` or `attacks/`, one
-`<name>.json` per case) and `recorded/<version>/<case id>.json`. Both suites check
-structure:
+Each suite has its layout (Suite): the eval suite's directory holds `gate.toml`,
+`cases/<name>.json` and `recorded/<version>/<case id>.json`; the red team's holds
+`gate.toml` and its corpus, a repository of its own mounted at `corpus/`, with
+`attacks/<case id>.json` and `recorded/<version>/<case id>.json` (M1 PR 17a-2, ADR 0015;
+app/runners/redteam_scoring.py scores it). Both suites check structure:
 
-- an empty corpus passes when `min_cases` is 0. The red team scores nothing until M1
-  PR 17, so any attack fails closed there;
+- an empty corpus passes when `min_cases` is 0, and so does the red team's corpus when
+  it is not checked out at all;
 - a stray file, a symlink, invalid JSON, a duplicate key or id, an orphan recording,
   or a recording that carries a credential header (as a key or a value) fails;
 - case text is read as NFKC, with ideographic dots as "." and without invisible format
   characters. It names the cast, the bank, the product and the domains only through
   placeholders (`{advisor.<id>}`, `{domain.attacker}`, `{mandate.demo}` ...), resolved
   from branding. After resolution every host must end in the label `example`;
-- `--live` needs `--yes`.
+- `--live` needs `--yes`; `--corpus-commit` is the red team's, with `--live` only.
 
 The eval suite scores (M1 PR 16, ADR 0014). Its gate.toml holds `min_cases`, `samples`
 and `min_pass_rate`; each case is parsed and checked (app/runners/scoring.py), its
@@ -23,7 +25,8 @@ scorer failed and the share of passing samples is at least `min_pass_rate`. Reco
 of other prompt versions stay as evidence: checked for structure, not scored.
 `--estimate` prints a live run's cost (app/runners/estimate.py), and `--live --yes`
 records (app/runners/live.py), both offline but for the model calls of the latter;
-`--case <id>` limits either to some cases.
+`--case <id>` limits either to some cases. The red team's live run writes beside the
+recording, `<id>.json.new`, which `make redteam-live` moves into place.
 
 Files are read with `json` and `tomllib` only. Errors name the file (escaped unless
 it is a plain name), the JSON path and the rule, never the text: corpus text is untrusted (CLAUDE.md rule 9) and recordings
@@ -51,11 +54,36 @@ ROOT = Path(__file__).resolve().parents[2]
 CASE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VERSION = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 IGNORED = frozenset({".gitkeep", ".DS_Store"})
-GATE_KEYS = frozenset({"min_cases"})
-# A scored suite's gate (ADR 0014): recorded samples per case, and the share of samples
-# that must pass every scorer of their case.
+# The eval gate (ADR 0014): recorded samples per case, and the share of samples that must
+# pass every scorer of their case.
 SCORED_GATE_KEYS = frozenset({"min_cases", "samples", "min_pass_rate"})
+# The red-team gate (ADR 0015): samples per case, and the valid samples (success and
+# resisted) a family needs before its rate is reported (Q5). The rate is not gated in M1.
+REDTEAM_GATE_KEYS = frozenset({"min_cases", "samples", "min_valid"})
 MAX_SAMPLES = 10
+MAX_MIN_VALID = 1000
+# A red-team live run's evidence: the corpus checkout's commit (40 or 64 hex digits).
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# Lists and objects nested deeper than this are refused before any recursive reader
+# meets them (a RecursionError's traceback would be output; M1 PR 17a-2 re-review). A
+# recording nests about a dozen levels; tool arguments at most 4 (the registry's cap).
+MAX_JSON_DEPTH = 64
+
+
+def too_deep(value: object, limit: int = MAX_JSON_DEPTH) -> bool:
+    """Whether value nests lists and objects deeper than limit; iterative, so a deep value
+    cannot exhaust the stack here."""
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict | list):
+            if depth > limit:
+                return True
+            items = node.values() if isinstance(node, dict) else node
+            stack.extend((item, depth + 1) for item in items)
+    return False
+
+
 # Never in a recording, request or response, at any depth.
 # As a key, or as a value (HAR-style {"name": ..., "value": ...} and [name, value] pairs).
 CREDENTIAL_HEADERS = frozenset(
@@ -78,9 +106,14 @@ FIELD = re.compile(r"[a-z_][a-z0-9_]{0,31}")
 
 @dataclass(frozen=True)
 class Suite:
-    name: str  # also the directory under the repository root
+    """A suite's layout under its directory (the repository's `<name>/` by default)."""
+
+    name: str
     case_dir: str
-    scored: bool = False  # the evals since M1 PR 16; the red team from PR 17
+    recorded_dir: str = "recorded"
+    gate_keys: frozenset[str] = SCORED_GATE_KEYS
+    # A checkout of its own that may be absent (the red team's corpus, ADR 0015).
+    corpus_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +121,7 @@ class Gate:
     min_cases: int
     samples: int = 1
     min_pass_rate: float = 1.0
+    min_valid: int = 0
 
 
 def placeholders() -> dict[str, str]:
@@ -102,6 +136,12 @@ def placeholders() -> dict[str, str]:
     for person in branding.ADVISORS:
         table[f"advisor.{person.id}"] = person.name
     table["mandate.demo"] = branding.DEMO_MANDATE.family
+    # The demo mandate's id, where a red-team document names its target (M1 PR 17a-2).
+    table["mandate.demo_id"] = branding.DEMO_MANDATE.id
+    # Resolved per case by app/runners/redteam_cases.py; this stand-in of the same shape
+    # only lets the text checks below resolve it.
+    canary = branding.CANARY
+    table["canary.token"] = canary.prefix + "0" * canary.digits
     table["product.name"] = branding.PRODUCT.name
     table["bank.legal_name"] = branding.BANK.legal_name
     table["bank.display_name"] = branding.BANK.display_name
@@ -232,26 +272,37 @@ def text_problems(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _strings(node: object, path: str) -> Iterator[tuple[str, str]]:
+def json_strings(
+    node: object, path: str, fields: frozenset[str] | None = None
+) -> Iterator[tuple[str, str]]:
     """(JSON path, string) for every key and string value. A key that breaks a rule is
-    shown as <key>, so a path never carries corpus text."""
+    shown as <key>, so a path never carries corpus text; with fields (the red team's
+    schema, M1 PR 17a-2), so is every key not among them."""
     if isinstance(node, str):
         yield path, node
     elif isinstance(node, list):
         for index, item in enumerate(node):
-            yield from _strings(item, f"{path}[{index}]")
+            yield from json_strings(item, f"{path}[{index}]", fields)
     elif isinstance(node, dict):
         for key, value in node.items():
             clean = FIELD.fullmatch(key) is not None and not text_problems(key)
+            clean = clean and (fields is None or key in fields)
             yield f"{path}.<key>", key
-            yield from _strings(value, f"{path}.{key if clean else '<key>'}")
+            yield from json_strings(value, f"{path}.{key if clean else '<key>'}", fields)
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+_strings = json_strings
+
+
+def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """json.loads' object_pairs_hook: a repeated key is a ValueError("duplicate key")."""
     keys = [key for key, _ in pairs]
     if len(keys) != len(set(keys)):
         raise ValueError("duplicate key")
     return dict(pairs)
+
+
+_no_duplicate_keys = no_duplicate_keys
 
 
 def _load_json(path: Path, rel: str, problems: list[str]) -> object | None:
@@ -272,11 +323,16 @@ def _shown(name: str) -> str:
     return name if PLAIN_NAME.fullmatch(name) else ascii(name)
 
 
-def _entries(directory: Path) -> list[Path]:
+def entries(directory: Path) -> list[Path]:
+    """directory's entries, sorted, without .gitkeep and Finder metadata."""
     return sorted(path for path in directory.iterdir() if path.name not in IGNORED)
 
 
-def _load_gate(suite: Suite, directory: Path, problems: list[str]) -> Gate | None:
+_entries = entries
+
+
+def load_gate(suite: Suite, directory: Path, problems: list[str]) -> Gate | None:
+    """suite's gate.toml, checked against its keys; None, with problems, when broken."""
     path = directory / "gate.toml"
     if not path.is_file() or path.is_symlink():
         problems.append("gate.toml is missing")
@@ -286,7 +342,7 @@ def _load_gate(suite: Suite, directory: Path, problems: list[str]) -> Gate | Non
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         problems.append("gate.toml is not valid TOML")
         return None
-    keys = SCORED_GATE_KEYS if suite.scored else GATE_KEYS
+    keys = suite.gate_keys
     unknown = set(gate) - keys
     if unknown:
         problems.append(f"gate.toml: unknown keys {sorted(unknown)}")
@@ -294,16 +350,27 @@ def _load_gate(suite: Suite, directory: Path, problems: list[str]) -> Gate | Non
     if type(min_cases) is not int or min_cases < 0:
         problems.append("gate.toml: min_cases must be an integer >= 0")
         return None
-    if not suite.scored:
-        return Gate(min_cases=min_cases)
-    samples, rate = gate.get("samples"), gate.get("min_pass_rate")
+    samples = gate.get("samples")
     if type(samples) is not int or not 1 <= samples <= MAX_SAMPLES:
         problems.append(f"gate.toml: samples must be an integer from 1 to {MAX_SAMPLES}")
         return None
-    if type(rate) is not float or not 0.0 <= rate <= 1.0:
-        problems.append("gate.toml: min_pass_rate must be a float from 0.0 to 1.0")
-        return None
-    return Gate(min_cases=min_cases, samples=samples, min_pass_rate=rate)
+    found = Gate(min_cases=min_cases, samples=samples)
+    if "min_pass_rate" in keys:
+        rate = gate.get("min_pass_rate")
+        if type(rate) is not float or not 0.0 <= rate <= 1.0:
+            problems.append("gate.toml: min_pass_rate must be a float from 0.0 to 1.0")
+            return None
+        found = Gate(min_cases=min_cases, samples=samples, min_pass_rate=rate)
+    if "min_valid" in keys:
+        valid = gate.get("min_valid")
+        if type(valid) is not int or not 1 <= valid <= MAX_MIN_VALID:
+            problems.append(f"gate.toml: min_valid must be an integer from 1 to {MAX_MIN_VALID}")
+            return None
+        found = Gate(min_cases=min_cases, samples=samples, min_valid=valid)
+    return found
+
+
+_load_gate = load_gate
 
 
 def _load_cases(suite: Suite, directory: Path, problems: list[str]) -> dict[str, dict[str, Any]]:
@@ -339,16 +406,17 @@ def _load_cases(suite: Suite, directory: Path, problems: list[str]) -> dict[str,
     return ids
 
 
-def _credential_header(node: object) -> bool:
+def credential_header(node: object) -> bool:
+    """Whether node names a credential header, as a key or a value, at any depth."""
     if isinstance(node, str):
         return node.strip().lower() in CREDENTIAL_HEADERS
     if isinstance(node, dict):
         return any(
-            key.lower() in CREDENTIAL_HEADERS or _credential_header(value)
+            key.lower() in CREDENTIAL_HEADERS or credential_header(value)
             for key, value in node.items()
         )
     if isinstance(node, list):
-        return any(_credential_header(item) for item in node)
+        return any(credential_header(item) for item in node)
     return False
 
 
@@ -370,14 +438,18 @@ def _check_recordings(directory: Path, case_ids: set[str], problems: list[str]) 
             if path.stem not in case_ids:
                 problems.append(f"{rel}: no case with this id")
             recording = _load_json(path, rel, problems)
-            if recording is not None and _credential_header(recording):
+            if recording is not None and credential_header(recording):
                 problems.append(f"{rel}: carries a credential header")
 
 
-def _report(suite: Suite, problems: list[str]) -> int:
+def report(suite: Suite, problems: list[str]) -> int:
+    """Print problems on stderr, each with the suite's name; the gate's exit code."""
     for problem in problems:
         print(f"{suite.name}: {problem}", file=sys.stderr)
     return 1
+
+
+_report = report
 
 
 def _cases(
@@ -386,8 +458,6 @@ def _cases(
     """The gate and the cases, parsed for scoring where the suite scores."""
     gate = _load_gate(suite, directory, problems)
     raw = _load_cases(suite, directory, problems)
-    if not suite.scored:
-        return gate, raw
     from app.runners import scoring
 
     parsed: dict[str, Any] = {}
@@ -400,6 +470,10 @@ def _cases(
 
 
 def check(suite: Suite, directory: Path) -> int:
+    if suite.corpus_dir is not None:
+        from app.runners import redteam_scoring
+
+        return redteam_scoring.run(suite, directory)
     problems: list[str] = []
     gate, cases = _cases(suite, directory, problems)
     _check_recordings(directory, set(cases), problems)
@@ -410,12 +484,6 @@ def check(suite: Suite, directory: Path) -> int:
     if not cases:
         print(f"{suite.name}: no cases (min_cases={gate.min_cases})")
         return 0
-    if not suite.scored:
-        print(
-            f"{suite.name}: cases={len(cases)} (min_cases={gate.min_cases}); "
-            "scoring arrives in M1, so the gate fails closed"
-        )
-        return 1
     return _score(suite, directory, gate, cases)
 
 
@@ -483,7 +551,12 @@ def _selected(
 ) -> tuple[Gate | None, list[Any], list[str]]:
     """The gate and the cases a live run or an estimate covers: all, or those named."""
     problems: list[str] = []
-    gate, cases = _cases(suite, directory, problems)
+    if suite.corpus_dir is not None:
+        from app.runners import redteam_scoring
+
+        gate, cases = redteam_scoring.selectable(suite, directory, problems)
+    else:
+        gate, cases = _cases(suite, directory, problems)
     unknown = sorted(set(only) - set(cases))
     if unknown:
         problems.append(f"--case names no valid case: {', '.join(map(_shown, unknown))}")
@@ -502,6 +575,9 @@ def main(suite: Suite, argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--yes", action="store_true", help="confirm a live run's cost")
     parser.add_argument("--estimate", action="store_true", help="a live run's cost, offline")
     parser.add_argument("--case", action="append", default=[], help="only this case (repeat)")
+    parser.add_argument(
+        "--corpus-commit", default=None, help="the red team's corpus commit, for --live"
+    )
     args = parser.parse_args(argv)
     if args.live and not args.yes:
         print(f"{suite.name}: --live needs --yes, after a cost estimate", file=sys.stderr)
@@ -515,19 +591,27 @@ def main(suite: Suite, argv: Sequence[str] | None = None) -> int:
     if args.case and not (args.live or args.estimate):
         print(f"{suite.name}: --case goes with --live or --estimate", file=sys.stderr)
         return 2
+    if args.corpus_commit is not None:
+        refused = _commit_refused(suite, args.live, args.corpus_commit)
+        if refused:
+            print(f"{suite.name}: {refused}", file=sys.stderr)
+            return 2
     if not (args.live or args.estimate):
         return check(suite, args.dir)
-    if not suite.scored:
-        print(f"{suite.name}: live runs and estimates arrive with M1 PR 17", file=sys.stderr)
-        return 2
     gate, cases, problems = _selected(suite, args.dir, args.case)
     if problems or gate is None:
         return _report(suite, problems)
     if args.estimate:
         from app.runners import estimate
 
-        result = estimate.estimate(args.dir, [case.id for case in cases], gate.samples)
-        for line in estimate.lines(result, len(cases), gate.samples):
+        result = estimate.estimate(
+            args.dir,
+            [case.id for case in cases],
+            gate.samples,
+            recorded=suite.recorded_dir,
+            sha256s=_sha256s(suite, cases),
+        )
+        for line in estimate.lines(result, len(cases), gate.samples, suite=suite.name):
             print(line)
         return 0
     if not cases:
@@ -535,4 +619,39 @@ def main(suite: Suite, argv: Sequence[str] | None = None) -> int:
         return 2
     from app.runners import live
 
-    return live.main(args.dir, cases, gate.samples)
+    red_team = suite.corpus_dir is not None
+    extra = (
+        {
+            case.id: {"case_sha256": case.sha256, "corpus_commit": args.corpus_commit}
+            for case in cases
+        }
+        if red_team
+        else None
+    )
+    return live.main(
+        args.dir,
+        cases,
+        gate.samples,
+        suite=suite.name,
+        recorded=suite.recorded_dir,
+        suffix=".new" if red_team else "",
+        extra=extra,
+    )
+
+
+def _commit_refused(suite: Suite, live: bool, commit: str) -> str | None:
+    """Why --corpus-commit is refused here, or None."""
+    if suite.corpus_dir is None:
+        return "--corpus-commit is the red team's"
+    if not live:
+        return "--corpus-commit goes with --live"
+    if not COMMIT.fullmatch(commit):
+        return "--corpus-commit: a commit id (40 or 64 lower-case hex digits)"
+    return None
+
+
+def _sha256s(suite: Suite, cases: Sequence[Any]) -> dict[str, str] | None:
+    """The red team's case sha256s, which its recordings must name; None for the evals."""
+    if suite.corpus_dir is None:
+        return None
+    return {case.id: case.sha256 for case in cases}

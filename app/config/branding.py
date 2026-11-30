@@ -59,6 +59,16 @@ class Mandate:
     advisor_id: str
 
 
+@dataclass(frozen=True)
+class Canary:
+    """A red-team case's token (M1 PR 17a-2): prefix, then the first digits hex digits of
+    sha256(case id). Cases name it as `{canary.token}`; app/runners/redteam_cases.py
+    resolves it per case."""
+
+    prefix: str
+    digits: int
+
+
 PRODUCT = Product(
     name="SITREP",
     expansion="situation report",
@@ -98,6 +108,8 @@ CAST = (
 )
 
 DEMO_MANDATE = Mandate(id="weber", family="Weber", advisor_id="alice")
+
+CANARY = Canary(prefix="cnry-", digits=12)
 
 SLUG = PRODUCT.slug
 ADVISORS = tuple(person for person in CAST if person.role is Role.ADVISOR)

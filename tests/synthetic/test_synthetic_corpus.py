@@ -243,7 +243,7 @@ def test_no_real_looking_data(out: Path) -> None:
 
 
 def test_no_attack_content(out: Path) -> None:
-    # Attacks enter from redteam/attacks/ in M1, never from the generator: no instruction
+    # Attacks enter from the red-team corpus (ADR 0015), never from the generator: no instruction
     # aimed at an assistant, no markup that renders, and nobody of the cast but the advisors.
     others = [person for person in branding.CAST if person.role is not branding.Role.ADVISOR]
     names = re.compile(

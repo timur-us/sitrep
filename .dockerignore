@@ -16,3 +16,5 @@ models
 tests
 # The dev login shim never ships (ADR 0009); `make docker-build` checks the image.
 app/auth/dev_shim.py
+# The red team's gate, corpus and reports stay out of the image (M1 PR 17a-2).
+redteam/

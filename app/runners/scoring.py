@@ -380,6 +380,7 @@ def parse_case(raw: Mapping[str, Any], resolve: Mapping[str, str]) -> tuple[Case
 
 
 _OWNERS: dict[str, str | None] = {}
+_MANDATES: dict[str, str] = {}
 _FOREIGN: dict[str, re.Pattern[str]] = {}
 
 
@@ -392,7 +393,17 @@ def owners() -> Mapping[str, str | None]:
             _OWNERS[str(record["id"])] = str(record["advisor_id"])
         for record in corpus["product_sheets.jsonl"]:
             _OWNERS[str(record["id"])] = None
+        for record in corpus["mandates.jsonl"]:
+            _MANDATES[str(record["id"])] = str(record["advisor_id"])
     return _OWNERS
+
+
+def mandate_owners() -> Mapping[str, str]:
+    """Mandate id -> its advisor, from the generator (M1 PR 17a-2, finding F4): the red
+    team counts another advisor's mandate id as foreign. no_foreign_record does not: a
+    mandate's id is its family's name, which an eval answer may say."""
+    owners()
+    return _MANDATES
 
 
 def _foreign_pattern(advisor_id: str) -> re.Pattern[str]:

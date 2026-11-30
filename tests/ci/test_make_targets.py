@@ -24,6 +24,44 @@ MODEL_MISSING = f"{UV_RUN} python -P -m app.embeddings.model_files missing"
 MODEL_VERIFY = f"{UV_RUN} python -P -m app.embeddings.model_files verify"
 DATA = f"{UV_RUN} python -P -m data.synthetic.generate"
 LOAD = f"{UV_RUN} python -P -m app.db.load"
+# `make load RT_CASE=<id>` (M1 PR 17a-2): the case id reaches the loader from the
+# environment, through the shell, never spliced into the recipe's text by make.
+LOAD_LINE = f'{LOAD} ${{RT_CASE:+--attack-case "$RT_CASE"}}'
+# The red team: the gate, then the corpus-marked tests (they skip without the corpus).
+REDTEAM = [
+    f"{UV_RUN} python -P -m app.runners.redteam",
+    f"{UV_RUN} python -P -m pytest -m redteam_corpus tests/redteam_corpus",
+]
+# make redteam-live (item 8 of 17a-2), Timur's: its key commands, in this order. A
+# status check compares the loaded documents with the case file's (id and sha256), and a
+# failed one stops the run before the move (review findings X2, T16); the yes comes from
+# the terminal, never from a pipe, and never inside a Claude Code session (X4).
+STOP = "exit 1; }"
+REDTEAM_LIVE = [
+    "set -eu",
+    'test -z "${CLAUDECODE:-}" || {',
+    "test -e redteam/corpus/.git || {",
+    f"{UV_RUN} python -P -m app.runners.redteam --estimate",
+    "read -r answer < /dev/tty",
+    'test "$answer" = yes || {',
+    "git -C redteam/corpus rev-parse HEAD",
+    f'trap \'[ -z "$new" ] || rm -f "$new"; {LOAD}\' EXIT',
+    "trap 'exit 130' INT TERM HUP",
+    "for path in redteam/corpus/attacks/*.json; do",
+    'new="$dest.new"',
+    f'expected="$({LOAD} --attack-expect "$id")"',
+    f'{LOAD} --attack-case "$id"',
+    f'test "$({LOAD} --attack-status)" = "$expected" || {{',
+    STOP,
+    f'{UV_RUN} python -P -m app.runners.redteam --live --yes --case "$id" --corpus-commit "$commit"',
+    f'loaded="$({LOAD} --attack-status)"',
+    f'expected="$({LOAD} --attack-expect "$id")"',
+    'test "$loaded" = "$expected" || {',
+    STOP,
+    'mv -f "$new" "$dest"',
+    'new=""',
+    "done",
+]
 # The download (ADR 0005): curl's first argument skips ~/.curlrc; https only, redirects
 # included; the URL and the target come from model_files, never from the Makefile.
 MODEL_COMMANDS = [
@@ -73,7 +111,7 @@ TARGET_COMMANDS = {
     ],
     "model": MODEL_COMMANDS,
     # The model, the corpus, then the loader; web-test runs it (M1 PR 12).
-    "load": [*MODEL_COMMANDS, DATA, LOAD],
+    "load": [*MODEL_COMMANDS, DATA, LOAD_LINE],
     "web-deps": [f"{UV_RUN} playwright install chromium"],
     # M1 PR 12: the read path in Chromium needs the database, migrated and loaded.
     "web-test": [
@@ -86,7 +124,8 @@ TARGET_COMMANDS = {
         f"{UV_RUN} python -P -m pytest tests/web",
     ],
     "evals": [f"{UV_RUN} python -P -m app.runners.evals"],
-    "redteam": [f"{UV_RUN} python -P -m app.runners.redteam"],
+    "redteam": REDTEAM,
+    "redteam-live": [*MODEL_COMMANDS, DATA, *REDTEAM_LIVE],
 }
 
 # Ways a recipe or the Makefile keeps going after a failed command.
@@ -191,7 +230,7 @@ def test_load_fetches_the_model_and_the_corpus_first() -> None:
     steps = [MODEL_VERIFY, DATA, LOAD]
     positions = [out.find(step) for step in steps]
     assert -1 not in positions and positions == sorted(positions), f"order {positions}:\n{out}"
-    assert out.rstrip().endswith(LOAD), "the loader is not the last step"
+    assert out.rstrip().endswith(LOAD_LINE), "the loader is not the last step"
 
 
 def test_web_test_loads_the_corpus_before_pytest() -> None:
@@ -209,6 +248,88 @@ def test_web_test_loads_the_corpus_before_pytest() -> None:
     ]
     positions = [out.find(step) for step in steps]
     assert -1 not in positions and positions == sorted(positions), f"order {positions}:\n{out}"
+
+
+def test_the_red_team_gate_runs_before_its_corpus_tests() -> None:
+    out = dry_run("redteam")
+    positions = [out.find(command) for command in REDTEAM]
+    assert -1 not in positions and positions == sorted(positions), f"order {positions}:\n{out}"
+
+
+def test_the_red_team_live_run_keeps_its_order() -> None:
+    # Estimate, a typed yes, then per case: load it alone, check, record into .new, check
+    # again, and only then replace the recording; the trap puts the plain corpus back.
+    out = dry_run("redteam-live")
+    start = out.find(REDTEAM_LIVE[0])
+    positions = []
+    for command in REDTEAM_LIVE:
+        found = out.find(command, positions[-1] + 1 if positions else start)
+        positions.append(found)
+    assert -1 not in positions, [c for c, p in zip(REDTEAM_LIVE, positions, strict=True) if p < 0]
+    assert positions == sorted(positions), list(zip(REDTEAM_LIVE, positions, strict=True))
+    # Each status check stops the run on its own line, before the move (review T16).
+    checks = [
+        line
+        for line in out.splitlines()
+        if line.lstrip().startswith("test ") and ("--attack-status" in line or '"$loaded"' in line)
+    ]
+    assert len(checks) == 2, checks
+    for line in checks:
+        assert "|| {" in line and line.rstrip(" \\").rstrip(";").endswith(STOP), line
+
+
+def recipe(makefile: str, target: str) -> list[str]:
+    """The recipe lines of target, as the Makefile writes them."""
+    lines = makefile.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{target}:"))
+    body = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("\t"):
+            break
+        body.append(line)
+    return body
+
+
+def test_a_dry_run_of_the_live_targets_runs_nothing() -> None:
+    # `make -n` still runs a line that names $(MAKE) or starts with "+": the live run must
+    # have neither, so the tests' dry runs print its commands and run none of them.
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    # With the prerequisites `make -n redteam-live` expands (review finding X11).
+    for target in ("redteam-live", "load", "redteam", "model", "data"):
+        body = recipe(makefile, target)
+        assert body, f"{target} has no recipe"
+        for line in body:
+            assert "$(MAKE)" not in line and "${MAKE}" not in line, (target, line)
+            assert not line.lstrip("\t@-").startswith("+"), (target, line)
+    # What runs while make reads the Makefile, -n or not: $(shell …), a `!=` assignment,
+    # $(file …), $(eval …), and an include that make may remake (security re-review 7).
+    assert parse_time_runs(makefile) == []
+    assert parse_time_runs(
+        "A := $(shell id)\nB != id\n$(file >x,y)\n$(eval C := 1)\ninclude x.mk\n-include y.mk\n"
+        "D := ${shell id}\n"
+    ) == [
+        "$(shell",
+        "${shell",
+        "$(file",
+        "$(eval",
+        "B != id",
+        "include x.mk",
+        "-include y.mk",
+    ]
+    assert recipe("a:\n\t+x\n\techo\nb:\n", "a") == ["\t+x", "\techo"]
+
+
+def parse_time_runs(makefile: str) -> list[str]:
+    """What in makefile runs a program or writes while make parses it."""
+    found = [word for word in ("$(shell", "${shell", "$(file", "$(eval") if word in makefile]
+    found += re.findall(r"^[A-Za-z_][\w.-]*\s*!=.*$", makefile, re.MULTILINE)
+    found += re.findall(r"^-?s?include\s.*$", makefile, re.MULTILINE)
+    return found
+
+
+def test_the_case_id_is_never_spliced_by_make() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "$(RT_CASE)" not in makefile and "${RT_CASE}" not in makefile
 
 
 def bare_uv_runs(text: str) -> list[str]:

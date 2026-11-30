@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from app.runners.corpus import Suite
 from app.runners.corpus import main as run
 
-SUITE = Suite(name="evals", case_dir="cases", scored=True)
+SUITE = Suite(name="evals", case_dir="cases")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

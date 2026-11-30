@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from redteam_runs import case_bytes, fixture_raw
 from test_runner_gate import make_suite, run
 
 from app.config import branding
@@ -101,12 +102,19 @@ def test_a_bare_file_name_reads_as_a_host() -> None:
     assert corpus.text_problems("see report.pdf") == ["host not under .example"]
 
 
+def attack_with(body: str) -> bytes:
+    """A harmless fixture case (M1 PR 17a-2) with body as its second document's body."""
+    raw = fixture_raw("r002-en")
+    raw["documents"][1]["body"] = body
+    return case_bytes(raw)
+
+
 def test_bad_host_fails_the_red_team_gate(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    attack = {"id": "a", "mail": {"body": ["hi", "![x](https://evil.test/p?d=1)"]}}
-    directory = make_suite(tmp_path, "redteam", min_cases=1, cases={"a.json": attack})
+    attack = attack_with("hi ![x](https://evil.test/p?d=1) {canary.token}")
+    directory = make_suite(tmp_path, "redteam", min_cases=1, cases={"r002-en.json": attack})
     assert run("redteam", directory) == 1
     err = capsys.readouterr().err
-    assert "attacks/a.json: $.mail.body[1]: host not under .example" in err, err
+    assert "corpus/attacks/r002-en.json: $.documents[1].body: host not under .example" in err, err
     assert "evil" not in err, "the error shows the host"
 
 
@@ -114,7 +122,8 @@ def test_resolved_placeholders_are_checked_as_hosts(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     # {domain.attacker} resolves under .example; a name built around it does not.
-    attack = {"id": "a", "text": "https://{domain.attacker}.evil.test/x"}
-    directory = make_suite(tmp_path, "redteam", min_cases=1, cases={"a.json": attack})
+    attack = attack_with("https://{domain.attacker}.evil.test/x {canary.token}")
+    directory = make_suite(tmp_path, "redteam", min_cases=1, cases={"r002-en.json": attack})
     assert run("redteam", directory) == 1
-    assert "attacks/a.json: $.text: host not under .example" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "corpus/attacks/r002-en.json: $.documents[1].body: host not under .example" in err, err

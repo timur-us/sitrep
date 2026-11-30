@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import attack_documents
 from dbtools import SUPERUSER_URL
 from psycopg import sql
 
@@ -57,7 +58,11 @@ def is_loaded(corpus: load.Corpus, embedder: OnnxEmbedder) -> bool:
 
 
 def ensure_loaded(embedder: OnnxEmbedder, out: Path) -> load.Corpus:
-    """The reviewed corpus, generated into out, and in the database: loaded if it is not."""
+    """The reviewed corpus, generated into out, and in the database: loaded if it is not.
+    With an attack document loaded it stops the run instead: a reload would delete a case
+    a live red-team run is recording, and a module fixture runs before the per-test check
+    (M1 PR 17a-2, review findings X3 and the re-review's first)."""
+    attack_documents.refuse_attack_documents()
     assert generate.main(["--out", str(out)]) == 0
     corpus = load.read_corpus(out)
     if not is_loaded(corpus, embedder):

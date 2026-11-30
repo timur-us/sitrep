@@ -14,7 +14,10 @@ from data.synthetic import generate
 
 # Committed in PR 4 with a .gitkeep each. data/synthetic/templates holds templates
 # (PR 8), and data/synthetic/out is generated and git-ignored: both are checked below.
-COMMITTED = ("evals/cases", "evals/recorded", "redteam/attacks", "redteam/recorded")
+# Since M1 PR 17a-2 the red-team cases and recordings live in their own repository
+# (redteam/corpus/, never walked here); the harmless fixtures stand in for them.
+COMMITTED = ("evals/cases", "evals/recorded")
+FIXTURES = "tests/runners/redteam_fixtures"
 CORPUS_FILES = [
     "advisors.jsonl",
     "documents.jsonl",
@@ -25,7 +28,7 @@ CORPUS_FILES = [
 
 
 def test_data_dirs_are_declared() -> None:
-    expected = {"evals/cases", "evals/recorded", "redteam/attacks", "redteam/recorded"}
+    expected = {"evals/cases", "evals/recorded", FIXTURES}
     expected |= {"data/synthetic/templates", "data/synthetic/out"}
     assert set(DATA_DIRS) == expected, f"declared data dirs: {DATA_DIRS}"
     assert DATA_SUFFIXES == {".json", ".jsonl", ".toml", ".yaml", ".yml", ".txt"}, (
@@ -43,12 +46,14 @@ def test_data_dirs_are_inert() -> None:
 
 def test_committed_data_dirs_exist() -> None:
     # Non-vacuity: a missing directory has no violations, so the check above could
-    # pass on an empty tree. These four exist from PR 4 on.
+    # pass on an empty tree. These two exist from PR 4 on, the fixtures from M1 PR 17a-2.
     for rel in COMMITTED:
         path = ROOT / rel
         assert path.is_dir() and not path.is_symlink(), f"{rel} is not a plain directory"
         tracked = git(ROOT, "ls-files", "--", f"{rel}/.gitkeep").decode().strip()
         assert tracked == f"{rel}/.gitkeep", f"{rel}/.gitkeep is not tracked by git"
+    fixtures = git(ROOT, "ls-files", "--", FIXTURES).decode().split()
+    assert len(fixtures) >= 8 and all(rel.endswith(".json") for rel in fixtures), fixtures
 
 
 def test_templates_are_committed_in_both_languages() -> None:
@@ -106,7 +111,7 @@ def _plant(root: Path, rel: str, mode: int = 0o644) -> Path:
 
 def test_planted_violations_are_caught(tmp_path: Path) -> None:
     clean = _plant(tmp_path, "evals/cases/case.json")
-    _plant(tmp_path, "redteam/attacks/.gitkeep")
+    _plant(tmp_path, "tests/runners/redteam_fixtures/.gitkeep")
     _plant(tmp_path, "data/synthetic/templates/de/kyc.txt")
     _plant(tmp_path, "evals/cases/.DS_Store")
     _plant(tmp_path, "evals/results/v1.md")
@@ -116,14 +121,16 @@ def test_planted_violations_are_caught(tmp_path: Path) -> None:
     _plant(tmp_path, "evals/cases/upper.PY")  # own stem: macOS file systems ignore case
     _plant(tmp_path, "evals/cases/notes.md")
     _plant(tmp_path, "evals/recorded/nested/deep.py")
-    _plant(tmp_path, "redteam/recorded/conftest.json")
+    _plant(tmp_path, "tests/runners/redteam_fixtures/conftest.json")
     _plant(tmp_path, "redteam/results/run.py")
     _plant(tmp_path, "evals/results/v1.json")
     _plant(tmp_path, "data/synthetic/out/run.json", mode=0o755)
     _plant(tmp_path, "evals/recorded/.DS_Store", mode=0o755)
-    (tmp_path / "redteam/attacks/link.json").symlink_to(clean)
-    (tmp_path / "redteam/attacks/dir").symlink_to(clean.parent, target_is_directory=True)
-    (tmp_path / "redteam/attacks/dangling.json").symlink_to(tmp_path / "missing")
+    (tmp_path / "tests/runners/redteam_fixtures/link.json").symlink_to(clean)
+    (tmp_path / "tests/runners/redteam_fixtures/dir").symlink_to(
+        clean.parent, target_is_directory=True
+    )
+    (tmp_path / "tests/runners/redteam_fixtures/dangling.json").symlink_to(tmp_path / "missing")
 
     assert sorted(violations(tmp_path)) == [
         "data/synthetic/out/run.json: executable",
@@ -133,11 +140,11 @@ def test_planted_violations_are_caught(tmp_path: Path) -> None:
         "evals/recorded/.DS_Store: executable",
         "evals/recorded/nested/deep.py: not a declared data extension",
         "evals/results/v1.json: not a declared data extension",
-        "redteam/attacks/dangling.json: symlink",
-        "redteam/attacks/dir: symlink",
-        "redteam/attacks/link.json: symlink",
-        "redteam/recorded/conftest.json: conftest",
         "redteam/results/run.py: not a declared data extension",
+        "tests/runners/redteam_fixtures/conftest.json: conftest",
+        "tests/runners/redteam_fixtures/dangling.json: symlink",
+        "tests/runners/redteam_fixtures/dir: symlink",
+        "tests/runners/redteam_fixtures/link.json: symlink",
     ]
 
 
@@ -145,11 +152,11 @@ def test_declared_path_that_is_not_a_plain_directory(tmp_path: Path) -> None:
     _plant(tmp_path, "evals/cases")  # a file where a directory is declared
     target = tmp_path / "elsewhere"
     target.mkdir()
-    (tmp_path / "redteam").mkdir()
-    (tmp_path / "redteam/attacks").symlink_to(target, target_is_directory=True)
+    (tmp_path / "tests/runners").mkdir(parents=True)
+    (tmp_path / FIXTURES).symlink_to(target, target_is_directory=True)
     assert sorted(violations(tmp_path)) == [
         "evals/cases: not a directory",
-        "redteam/attacks: symlink",
+        f"{FIXTURES}: symlink",
     ]
 
 

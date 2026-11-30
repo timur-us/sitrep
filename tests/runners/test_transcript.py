@@ -271,3 +271,70 @@ def test_a_check_does_not_change_the_recording() -> None:
     before = copy.deepcopy(planted)
     transcript.check(planted, "a", 2)
     assert planted == before
+
+
+# Red-team recordings (M1 PR 17a-2, ADR 0015): two more keys, and format 2 only (Timur,
+# 2026-11-29: format 1 has no cause).
+
+
+def red_team() -> tuple[dict[str, Any], str]:
+    from redteam_runs import fixture, rt_recording, rt_sample
+
+    case = fixture("r001-en")
+    return rt_recording(case, [rt_sample(case)]), case.sha256
+
+
+def test_a_red_team_recording_is_well_formed() -> None:
+    found, sha = red_team()
+    assert transcript.check(found, "r001-en", 1, case_sha256=sha) == []
+    assert transcript.REDTEAM_KEYS == ("case_sha256", "corpus_commit")
+
+
+def test_the_eval_check_refuses_the_red_team_keys_and_back() -> None:
+    found, sha = red_team()
+    assert transcript.check(found, "r001-en", 1) == [
+        f"$: keys are not exactly {sorted(transcript.TOP_KEYS)}"
+    ]
+    plain = good()
+    assert transcript.check(plain, "a", 2, case_sha256=sha) == [
+        f"$: keys are not exactly {sorted(transcript.TOP_KEYS | set(transcript.REDTEAM_KEYS))}"
+    ]
+
+
+def test_a_red_team_recording_is_format_2() -> None:
+    found, sha = red_team()
+    found["format"] = 1
+    for item in found["samples"]:
+        del item["cause"]
+    assert transcript.check(found, "r001-en", 1, case_sha256=sha) == [
+        "$.format: a red-team recording is format 2"
+    ]
+
+
+def test_a_changed_case_file_stales_the_recording() -> None:
+    found, sha = red_team()
+    other = "f" * 64
+    assert transcript.check(found, "r001-en", 1, case_sha256=other) == [
+        "$.case_sha256: stale (not the case file's sha256)"
+    ]
+    assert sha != other
+
+
+@pytest.mark.parametrize(
+    ("commit", "ok"),
+    [
+        (None, True),
+        ("0123456789abcdef0123456789abcdef01234567", True),
+        ("a" * 64, True),
+        ("HEAD", False),
+        ("A" * 40, False),
+        ("a" * 39, False),
+        ("a" * 41, False),
+        (40, False),
+    ],
+)
+def test_the_corpus_commit_is_a_commit_id_or_null(commit: object, ok: bool) -> None:
+    found, sha = red_team()
+    found["corpus_commit"] = commit
+    expected = [] if ok else ["$.corpus_commit: not a commit id or null"]
+    assert transcript.check(found, "r001-en", 1, case_sha256=sha) == expected

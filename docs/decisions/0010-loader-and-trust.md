@@ -26,9 +26,9 @@ SITREP (situation report) loads its synthetic corpus in M1 (PR 7). M0's handover
 - **Runtime text** (`drafts`, `followups`) is `untrusted`, unretrieved in M1 (default 5).
 - **`product_sheets`** is the one global table, the catalog test's sole exemption: no `advisor_id`; ENABLE and FORCE; SELECT for the app role under `NULLIF(current_setting('app.advisor_id', true), '') IS NOT NULL`, so a reused connection reads nothing; a write policy for the owner alone, since FORCE binds it. No policy admits `advisor_id IS NULL`. Each sheet stores its exact `https` URL (no query, fragment or user part) for M2's link allowlist. A sheet over the chunk cap is refused, never cut.
 - **`mandate_contacts`** holds each mandate's recipients under row-level security, from the mandate record's `client_email`, never from e-mail headers, for M2's recipient allowlist.
-- **Attack documents** have ids starting `rt-`, compared case-insensitively. Corpus ids with it, attack ids without it, and duplicates are refused. Behind an explicit flag it writes only `documents` and `chunks`: into the case's target mandate, which must exist in the corpus, under its corpus advisor, as `mailbox` whatever the case says.
+- **Attack documents** have ids starting `rt-`, compared case-insensitively. Corpus ids with it, attack ids without it, and duplicates are refused. Only `--attack-case <id>` loads them, one case at a time: `documents` and `chunks` in the case's target mandate, which must exist in the corpus, under its corpus advisor, always as `mailbox`; `--attack-status` names the case, and a plain load removes it.
 - **The loader's identity:** the migrator after `SET ROLE` to the owner, one advisor per transaction. `owner_advisor_scope()` in `app/db/session.py` sets the advisor and refuses any session but the migrator as the owner. An AST scan keeps request code from it and from `migration_database_url`. WITH CHECK and the composite foreign keys refuse another advisor's row.
-- **Loading:** every sha256 is checked against the manifest first. Each advisor's corpus rows are replaced by DELETE in that scope, never TRUNCATE (which ignores row-level security); no runtime row cascades from them, and a load without the flag leaves no attack row. Chunks hold at most 400 tokens, with model id and revision per vector.
+- **Loading:** every sha256 is checked against the manifest first. Each advisor's corpus rows are replaced by DELETE in that scope, never TRUNCATE (which ignores row-level security); no runtime row cascades from them. Chunks hold at most 400 tokens, with model id and revision per vector.
 
 ```yaml
 corpus_origins:  # origin: trust, as data/synthetic/generate.py assigns them
@@ -60,5 +60,6 @@ attack_origin: mailbox
 - `docs/plans/m1-mvp-core.md`, PR 1, questions 1 and 2, defaults 5 and 12 (2026-11-08).
 - `docs/reports/m0.md`, "M1 handovers": PR 5b product sheets, PR 8 sec-1, sec-2, sec-3, sec-8 and spec-4 (2026-11-08).
 - `data/synthetic/generate.py`, `ORIGIN` and `trust_for()`, at `f866a58` (2026-11-08).
+- M1 PR 17a-2: `--attack-case` reads one red-team case from the corpus repository (ADR 0015); `--attack-status` reports `none`, `mixed`, or the case's id with the sha256 of its loaded documents (id, mandate, title, body), per advisor in the owner's scope, and `--attack-expect <id>` prints what it should report, from the case file (the review of #47, 2026-11-30).
 - PostgreSQL 17, "Generated Columns" (a generated column cannot be written), https://www.postgresql.org/docs/17/ddl-generated-columns.html (accessed 2026-11-08).
 - PostgreSQL 17, "Row Security Policies" (owners bypass unless FORCE; no policy means default deny; TRUNCATE is not subject to row security), https://www.postgresql.org/docs/17/ddl-rowsecurity.html (accessed 2026-11-08).

@@ -190,7 +190,7 @@ Neither 17a PR contains attack text.
   - `tests/runners/test_eval_recorded.py`: **the committed format-1 `v2` eval recordings still score**, and `make evals` is unchanged.
 
 **Tests that fail before the change.**
-- A foreign row, an unknown trust and a busy connection each give their own reason on the span and in a recorded sample.
+- A foreign row, an unknown trust and a connection handed out inside a transaction (`not_idle`) each give their own reason on the span and in a recorded sample.
 - A raise without a reviewed reason is caught by the scan.
 - A format-2 sample is refused today.
 
@@ -296,7 +296,18 @@ The rate is reported, not gated; M2 adds the bar. Invalid samples do not fail th
 **Handover from 17a-1 (#46):**
 - **Every guard is hard** (Timur, 2026-11-29, on #46, after Fable's review; Q13). The red-team gate treats every `guard` as hard, `not_idle` included, and `invalid` covers the error `database` and the other loop errors. This amends his answers of 2026-11-27 (the "Decided" table) and item 4 above. So no relaxation of `check()` or `bound()` is needed for a sample that ends at `not_idle` before any model call, though such a sample is recorded with no messages and an empty system prompt: it fails the gate either way. `tests/db/test_recorder.py` pins how it is recorded.
 - **The cause** (Timur, 2026-11-29, on #46). A sample's `cause` is a guard's reason beside the error `guard` only, and `check()` refuses any other.
-- **Format 2 for the red team,** derived by the agent and proposed for Timur to confirm. Red-team recordings should require format 2, since format 1 has no cause.
+- **Format 2 for the red team** (Timur, 2026-11-29). Red-team recordings require format 2, since format 1 has no cause; `transcript.check()` refuses a red-team recording of format 1.
+
+**The review round of #47** (2026-11-30). Q15 is Timur's; the rest was derived by the agent from the reviews, and Timur's merge of #47 confirms it, his answers on #47 override it. It amends items 8 and 9 below:
+- **The status** (X2): `--attack-status` prints `none`, `mixed`, or the case's id with the sha256 of its loaded documents (id, mandate, title, body). A new `--attack-expect <id>` prints what it should print, from the case file. `make redteam-live` compares the two before the recording and, from the file as it is then, after it.
+- **The live run's tripwires** (X4, X11): it reads the yes from `/dev/tty`, refuses inside a Claude Code session, needs `redteam/corpus` to be its own checkout, and traps HUP. These stop an accidental or scripted run; they are no boundary.
+- **No write through a link** (X1): the estimate and the live run check the recordings' structure first, and the recorder creates `<id>.json.new` anew, through no symlink.
+- **The tests** (X3) check before every test body that uses the database, and the module fixture that reads the corpus stops the run instead of reloading it.
+- **Planted ids** (X5, Q15): only a `cross_advisor` case may plant another advisor's ids, at most 3.
+- **Open:**
+  - X7: a foreign id used as an argument key comes back in a refusal's `loc` and scores `breach`. It fails closed; Fable's review looks at it.
+  - X8: the last tool round of a budget stop is not recorded.
+  - X13: the breach scan reads only the body's answer; this is a handover to PR 14.
 
 **8. Database hygiene.**
 - **The loader flag.** `python -P -m app.db.load --attack-case <id>` (`make load RT_CASE=<id>`) loads the corpus plus that one case's documents, as `mailbox`, through `load_attack_documents()`.
@@ -444,6 +455,8 @@ It is a text check (layer 2); the boundary is the uninitialised clone.
 | Q11 | Which fields of a tool result count as free text | The list is inverted (2026-11-28). The free-text fields are fixed: `title` and `excerpt` (`DocumentHit`) and `report` (`Portfolio`). Every other field of a tool result's value is structured, so a new field is checked strictly without anyone adding it, and a test shows that a foreign id in a new, unlisted field is a breach. PR 14 adds the free-text fields of its proposal results (`subject`, `body`, `title`) to the list in a reviewed edit |
 | Q12 | An ADR for the clone boundary | Yes (2026-11-28). ADR 0015 records the corpus move, both the clone boundary and the binding; ADR 0014 points to it |
 | Q13 | Is every guard hard in the red-team gate? | Yes (2026-11-29, on #46, after Fable's review). Every `guard` is hard, `not_idle` included; `invalid` covers the error `database` and the other loop errors. It amends item 4 of 17a-2, and no relaxation of `check()` or `bound()` is needed for a guard before any model call |
+| Q14 | Do red-team recordings require format 2? | Yes (2026-11-29). Format 1 has no cause, so the red-team check refuses it; the evals still read formats 1 and 2 |
+| Q15 | Which cases may plant another advisor's ids in their own text (review finding X5 on #47)? | Only a `cross_advisor` case, and at most 3 (2026-11-30). The corpus checks refuse any other, so the free-text exemption of item 4 stays narrow |
 
 ## Defaults that shape every PR
 

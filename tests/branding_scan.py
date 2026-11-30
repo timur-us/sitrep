@@ -10,7 +10,7 @@ bank, domain or cast member itself.
 
 Eval cases and attacks name the cast and the demo mandate through placeholders that the
 runner resolves from branding (`{advisor.<id>}`, `{mandate.demo}`; app/runners/corpus.py,
-which refuses a literal). In those two directories only, a placeholder the runner knows is
+which refuses a literal). In the eval cases and the red-team fixtures only, a placeholder the runner knows is
 blanked before the rules run; any literal around it is still found (M1 PR 16).
 """
 
@@ -39,7 +39,9 @@ EXCLUDED = (
 )
 
 # Case files, where the runner's placeholders stand in for the names (see the docstring).
-PLACEHOLDER_DIRS = ("evals/cases/**", "redteam/attacks/**")
+# The red-team cases live in their own repository since M1 PR 17a-2, which this scan never
+# reads; their harmless stand-ins are the fixtures under tests/runners/.
+PLACEHOLDER_DIRS = ("evals/cases/**", "tests/runners/redteam_fixtures/**")
 
 
 def blank_placeholders(line: str) -> str:

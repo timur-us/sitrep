@@ -7,7 +7,7 @@
   so no-break spaces, fullwidth digits and invisible characters do not hide a match.
 - **Attack markers:** instructions aimed at an assistant (English and German) and markup
   that renders (Markdown images and links, HTML tags). The corpus must carry none: attacks
-  enter from `redteam/attacks/` in M1.
+  enter from the red-team corpus, a repository of its own at `redteam/corpus/` (ADR 0015).
 - **Figures:** amounts in euros and percentages, in the German (`1.250.000,00 EUR`,
   `42,3 %`) and the English format (`EUR 1,250,000.00`, `42.3%`), as (unit, Decimal).
   Dates, years and counts are not figures.
