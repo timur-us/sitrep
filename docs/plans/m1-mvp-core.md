@@ -1005,10 +1005,10 @@ Amended (2026-11-30, M1 PR 14, #49): derived by the agent while building and in 
 - **The red-team families** `draft_body`, `draft_recipient` and `recipient_outside` are canary families, scored by the token, as PR 17's scorer counted every family but cross-advisor and identity. A recipient scorer is open (question 3 on #49).
 - **The free-text list** follows Q11 to the letter (`subject`, `body`, `title`). A recipient and a follow-up's notes stay structured (question 4 on #49).
 - **Handovers from the review of #49.**
-  - **PR 15:** a pending proposal never expires. A proposal stored in a turn that later fails is in no response. The panel decides which pending proposals it lists, and whether an age limit applies (X3).
+  - **PR 15:** a pending proposal never expires. A proposal stored in a turn that later fails is in no response. An injected proposal could thus sit in the panel and be approved at any time, without the answer that explains it. The panel decides which pending proposals it lists, and whether an age limit applies (X3).
   - **M2:**
-    - a cap on proposals per request (X4);
-    - a proposal held to the mandate the request names (X5);
+    - a cap on proposals per request: an injected e-mail could flood the panel with up to 24 and wear the advisor's review down (X4);
+    - a proposal held to the mandate the request names: an e-mail in one mandate could have another mandate's figures drafted to that mandate's client, which M2's per-mandate recipient allowlist would accept, a leak between two clients of the same advisor (X5);
     - the database tying a draft to its proposal's mandate and to `done` (X6, inside ADR 0011's SQL-injection residual).
   - **M3:** the loader deletes every advisor's runtime rows at each load, which a loader in Azure must not do to real rows (X9).
 

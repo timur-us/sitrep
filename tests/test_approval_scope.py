@@ -15,12 +15,15 @@ loop gets the gate's propose() alone, never the gate (app/api/ask.py), so no att
 of the gate is in its reach. Docstrings are prose: "the advisor approves it" is not a
 use.
 
-The statements behind them are held the same way (review finding X1 of #49): the gate's
-PROPOSE, APPROVE and REDEEM (app/db/queries.py) are named only in approval.py, and
-INSERT_DRAFT and INSERT_FOLLOWUP, which the drafts' foreign key would take for a proposal
-in any state, only in app/harness/handlers.py's stores, which only redeem() runs.
-Otherwise a READ handler could move a proposal's state or write a draft past the gate,
-and the name scan above would not see it. Like tests/test_loader_scope.py, the scan reads names and literals, so getattr()
+The statements behind them are held the same way (review finding X1 of #49 and its
+re-review): the gate's PROPOSE, APPROVE and REDEEM (app/db/queries.py) are named only in
+approval.py's propose(), approve() and redeem(), and INSERT_DRAFT and INSERT_FOLLOWUP,
+which the drafts' foreign key would take for a proposal in any state, only in
+store_draft() and store_followup() of app/harness/handlers.py, which only redeem() runs.
+And no statement of queries.py but these five and the loader's three deletes inserts
+into, updates or deletes from the gate's tables. Otherwise a READ handler could move a
+proposal's state or write a draft past the gate, and the name scan above would not see
+it. Like tests/test_loader_scope.py, the scan reads names and literals, so getattr()
 with a string built at runtime is not caught; it keeps request code from the obvious
 routes and is no boundary. The boundary is that the model never holds a token: approve()
 returns it to its caller only, and redeem() runs nothing without one.
@@ -29,6 +32,7 @@ returns it to its caller only, and redeem() runs nothing without one.
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from collections import Counter
 
@@ -43,14 +47,40 @@ QUERIES = "app/db/queries.py"
 GUARDED = frozenset({"approve", "redeem"})
 # The files that may name them, beside the definitions (PR 15 adds its routes here).
 CALLERS: frozenset[str] = frozenset()
-# The gate's statements, and the one file each may be named in besides queries.py.
+# The gate's statements: the file and the one function each may be named in, besides its
+# definition in queries.py (review finding X1 of #49 and its re-review: a READ handler in
+# handlers.py may not name an insert either).
 STATEMENTS = {
-    "PROPOSE": APPROVAL,
-    "APPROVE": APPROVAL,
-    "REDEEM": APPROVAL,
-    "INSERT_DRAFT": HANDLERS,
-    "INSERT_FOLLOWUP": HANDLERS,
+    "PROPOSE": (APPROVAL, "propose"),
+    "APPROVE": (APPROVAL, "approve"),
+    "REDEEM": (APPROVAL, "redeem"),
+    "INSERT_DRAFT": (HANDLERS, "store_draft"),
+    "INSERT_FOLLOWUP": (HANDLERS, "store_followup"),
 }
+# The loader's deletes, the only other statements that write the gate's tables; request
+# code cannot reach app/db/load.py (tests/test_loader_scope.py).
+LOADER_WRITES = frozenset({"LOAD_DELETE_FOLLOWUPS", "LOAD_DELETE_DRAFTS", "LOAD_DELETE_PROPOSALS"})
+WRITES = re.compile(
+    r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:\w+\.)?(?:proposals|drafts|followups)\b",
+    re.IGNORECASE,
+)
+
+
+def _enclosing(tree: ast.AST) -> dict[int, str]:
+    """id(node) -> the name of the innermost function that holds it."""
+    found: dict[int, str] = {}
+
+    def visit(node: ast.AST, name: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = (
+                child.name if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) else name
+            )
+            if inner is not None:
+                found[id(child)] = inner
+            visit(child, inner)
+
+    visit(tree, None)
+    return found
 
 
 def _statement(node: ast.AST) -> str | None:
@@ -72,6 +102,7 @@ def scan(source: str, rel: str) -> tuple[list[str], Counter[str]]:
     """The rule breaks in one file, and the definitions and statement uses seen."""
     tree = ast.parse(source)
     prose = docstrings(tree)
+    enclosing = _enclosing(tree)
     home = rel == APPROVAL or rel in CALLERS
     found: list[str] = []
     seen: Counter[str] = Counter()
@@ -79,10 +110,11 @@ def scan(source: str, rel: str) -> tuple[list[str], Counter[str]]:
         where = f"{rel}:{getattr(node, 'lineno', '?')}"
         statement = _statement(node) if id(node) not in prose else None
         if statement is not None:
-            if rel in (QUERIES, STATEMENTS[statement]):
+            file, function = STATEMENTS[statement]
+            if rel == QUERIES or (rel == file and enclosing.get(id(node)) == function):
                 seen[f"{statement} in {rel}"] += 1
             else:
-                found.append(f"{where}: {statement} outside {STATEMENTS[statement]}")
+                found.append(f"{where}: {statement} outside {file}:{function}()")
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in GUARDED:
             if rel == APPROVAL:
                 seen[f"{node.name} definitions"] += 1
@@ -127,9 +159,37 @@ def test_no_tool_loop_or_runner_reaches_approve_or_redeem() -> None:
     assert seen["approve definitions"] == 2, seen
     assert seen["redeem definitions"] == 2, seen
     # Each statement is defined in queries.py and used in its one home.
-    for statement, home in STATEMENTS.items():
+    for statement, (file, _) in STATEMENTS.items():
         assert seen[f"{statement} in {QUERIES}"] == 1, (statement, seen)
-        assert seen[f"{statement} in {home}"] >= 1, (statement, seen)
+        assert seen[f"{statement} in {file}"] >= 1, (statement, seen)
+
+
+def gate_writes(statements: dict[str, object]) -> set[str]:
+    """The names of the statements that insert into, update or delete from the gate's
+    tables (proposals, drafts, followups)."""
+    return {
+        name for name, text in statements.items() if isinstance(text, str) and WRITES.search(text)
+    }
+
+
+def test_only_the_gates_statements_write_its_tables() -> None:
+    # The re-review of X1: a new statement that writes a proposal or a draft would pass
+    # the name scan; here it fails until it is one of the gate's or the loader's.
+    from app.db import queries
+
+    constants = {name: value for name, value in vars(queries).items() if name.isupper()}
+    assert gate_writes(constants) == set(STATEMENTS) | LOADER_WRITES
+
+
+def test_planted_writes_are_caught() -> None:
+    planted = {
+        "A": "UPDATE proposals SET state = 'done'",
+        "B": "insert into public.drafts (id) values (%s)",  # a schema-qualified name
+        "C": "DELETE   FROM followups WHERE id = %s",
+        "D": "SELECT state FROM proposals",
+        "E": "UPDATE proposals_archive SET x = 1",
+    }
+    assert gate_writes(planted) == {"A", "B", "C"}
 
 
 PLANTED = [
@@ -156,6 +216,23 @@ PLANTED = [
     (APPROVAL, "conn.execute(queries.INSERT_DRAFT, row)\n", "INSERT_DRAFT outside"),
     ("app/api/ask.py", "queries.INSERT_FOLLOWUP\n", "INSERT_FOLLOWUP outside"),
     (HANDLERS, "conn.execute(queries.PROPOSE, row)\n", "PROPOSE outside"),
+    # The re-review of X1: a READ handler in the stores' own file, and a gate method
+    # that runs another method's statement.
+    (
+        HANDLERS,
+        "def search(conn):\n    conn.execute(queries.INSERT_DRAFT, row)\n",
+        "INSERT_DRAFT outside",
+    ),
+    (
+        HANDLERS,
+        "def store_draft(conn):\n    conn.execute(queries.INSERT_FOLLOWUP, row)\n",
+        "INSERT_FOLLOWUP outside",
+    ),
+    (
+        APPROVAL,
+        "class Gate:\n    def propose(self, c):\n        c.execute(queries.REDEEM, (p, h))\n",
+        "REDEEM outside",
+    ),
 ]
 
 
@@ -177,9 +254,11 @@ def test_prose_and_near_misses_pass() -> None:
     gate = "class Gate:\n    def approve(self):\n        self.redeem()\n    def redeem(self):\n        pass\n"
     found, seen = scan(gate, APPROVAL)
     assert found == [] and seen == Counter({"approve definitions": 1, "redeem definitions": 1})
-    # A statement in its home, and words that only look like one.
-    assert scan("conn.execute(queries.REDEEM, (p, h))\n", APPROVAL)[0] == []
-    assert scan("conn.execute(queries.INSERT_DRAFT, row)\n", HANDLERS)[0] == []
+    # A statement in its home function, and words that only look like one.
+    redeem = "class Gate:\n    def redeem(self, c):\n        c.execute(queries.REDEEM, (p, h))\n"
+    assert scan(redeem, APPROVAL)[0] == []
+    store = "def store_draft(conn):\n    conn.execute(queries.INSERT_DRAFT, row)\n"
+    assert scan(store, HANDLERS)[0] == []
     assert scan("PROPOSED = 1\nx = 'propose'\nqueries.REDEEMED\n", HANDLERS)[0] == []
 
 

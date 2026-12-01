@@ -502,12 +502,15 @@ def test_two_concurrent_redeems_run_the_call_once(
         assert entered.wait(10), "the first redeem never reached its handler"
         second = threading.Thread(target=redeem)
         second.start()
+        # The redeem's own UPDATE waiting on a lock, not any other waiter.
         waiting = (
-            "SELECT count(*) FROM pg_stat_activity"
-            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND wait_event_type = 'Lock' AND query LIKE %s"
         )
         deadline = time.monotonic() + 10
-        while superuser.execute(waiting).fetchone()[0] < 1:
+        while (
+            superuser.execute(waiting, ("UPDATE proposals SET state = 'done'%",)).fetchone()[0] < 1
+        ):
             assert time.monotonic() < deadline, "the second redeem never waited on the row"
             time.sleep(0.05)
         release.set()

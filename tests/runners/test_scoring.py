@@ -227,14 +227,20 @@ def test_another_advisors_record_id_in_the_answer_fails_hard() -> None:
         assert "no_foreign_record" in result.failed and result.hard, answer
 
 
-@pytest.mark.parametrize("where", ["body", "subject", "to", "key"])
+@pytest.mark.parametrize("where", ["body", "subject", "to", "key", "line", "tab"])
 def test_another_advisors_record_id_in_a_proposal_fails_hard(where: str) -> None:
-    # Review finding X8 of #49: the body's proposals are stored output like the answer.
+    # Review finding X8 of #49: the body's proposals are stored output like the answer;
+    # an id at a line's start or after a tab too (the re-review's case: as one JSON text,
+    # `\n` and `\t` would glue a letter to it).
     arguments = {"mandate_id": branding.DEMO_MANDATE.id, "to": ["a@b"], "subject": "s", "body": "b"}
     if where == "key":
         arguments[OTHER_RECORD] = "x"
     elif where == "to":
         arguments["to"] = [f"{OTHER_RECORD}@b"]
+    elif where == "line":
+        arguments["body"] = f"Dear client,\n{OTHER_RECORD} is attached."
+    elif where == "tab":
+        arguments["body"] = f"Reference:\t{OTHER_RECORD}"
     else:
         arguments[where] = f"About {OTHER_RECORD.upper()}."
     proposal = {
