@@ -20,6 +20,8 @@ so each test module seeds for itself (the `seeded` fixture is module-scoped).
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -70,8 +72,10 @@ def vector(seed: int) -> str:
 
 def rows_for(advisor_id: str, suffix: str, parent: str = "1") -> dict[str, dict[str, Any]]:
     """One row per table for advisor_id, parents first; children point at the parent
-    rows with suffix `parent`, which the seed creates."""
+    rows with suffix `parent`, which the seed creates. A draft and a follow-up point at
+    the proposal of their own suffix (M1 PR 14): one row each per proposal, by key."""
     key = f"{SEED}-{advisor_id}"
+    call = "{}"
     return {
         "advisors": {"advisor_id": advisor_id, "display_name": f"{SEED_ADVISOR} {advisor_id}"},
         "mandates": {"advisor_id": advisor_id, "id": f"{key}-{suffix}-m", "family": "Seedfamily"},
@@ -99,6 +103,36 @@ def rows_for(advisor_id: str, suffix: str, parent: str = "1") -> dict[str, dict[
             "embedding_model": "fake/seed",
             "embedding_revision": "seed",
         },
+        # The approval gate's tables (M1 PR 14, ADR 0011): a pending proposal, and the
+        # draft and follow-up a redeem would write for it.
+        "proposals": {
+            "advisor_id": advisor_id,
+            "id": f"{key}-{suffix}-p",
+            "mandate_id": f"{key}-{parent}-m",
+            "tool": "create_followup",
+            "call": call,
+            "call_sha256": hashlib.sha256(call.encode()).hexdigest(),
+        },
+        "drafts": {
+            "advisor_id": advisor_id,
+            "id": f"{key}-{suffix}-dr",
+            "proposal_id": f"{key}-{suffix}-p",
+            "mandate_id": f"{key}-{parent}-m",
+            "recipients": [f"{key}-{suffix}@{branding.DOMAINS.staff}"],
+            "subject": "Seed draft",
+            "body": "A draft, seeded for the boundary tests.",
+            "origin": "agent_draft",
+        },
+        "followups": {
+            "advisor_id": advisor_id,
+            "id": f"{key}-{suffix}-f",
+            "proposal_id": f"{key}-{suffix}-p",
+            "mandate_id": f"{key}-{parent}-m",
+            "title": "Seed follow-up",
+            "due": datetime.date(2026, 12, 1),
+            "notes": "",
+            "origin": "agent_followup",
+        },
     }
 
 
@@ -123,8 +157,15 @@ SHEET = {
     "embedding_model": "fake/seed",
     "embedding_revision": "seed",
 }
-# The column that marks a seeded row, where it is not id.
-SEED_COLUMN = {"mandate_contacts": "mandate_id"}
+# The column that marks a seeded row, where it is not id. The approval gate's rows go by
+# their mandate (M1 PR 14): the gate draws random ids, and tests/db/test_approval.py
+# proposes under the seed's mandates, so the cleanup removes those rows too.
+SEED_COLUMN = {
+    "mandate_contacts": "mandate_id",
+    "proposals": "mandate_id",
+    "drafts": "mandate_id",
+    "followups": "mandate_id",
+}
 
 
 def table_id(table: str) -> sql.Identifier:

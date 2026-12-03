@@ -28,6 +28,10 @@ search returned. No socket but loopback, no key.
   error "guard".
 - No text in spans: a canary in the question, the corpus and the answer reaches no
   span, while the request's span carries the loop's attributes.
+- The proposal path (M1 PR 14, ADR 0011): a draft the model proposes comes back in
+  `proposals` with the stored arguments, pending, with no token and no draft written;
+  the model hears its id and nothing that could approve it. Proposed for another
+  advisor's mandate, it stores nothing and the model hears `unknown_mandate`.
 """
 
 from __future__ import annotations
@@ -848,3 +852,99 @@ def test_the_response_passes_the_pages_reading_of_the_contract(start: Any) -> No
     assert all(type(count) is int and count >= 0 for count in counts), counts
     assert body["grounding"]["unmatched"] <= body["grounding"]["figures"]
     assert re.fullmatch(r"[0-9]+(\.[0-9]+)?", body["cost_usd"]), body["cost_usd"]
+
+
+# The proposal path (M1 PR 14, ADR 0011): a draft or a follow-up is proposed, never run.
+
+PROPOSAL = {"proposal_id", "tool", "mandate_id", "arguments"}
+DRAFT_ARGUMENTS = {
+    "mandate_id": DEMO.id,
+    "to": [f"{DEMO.id}.family@{branding.DOMAINS.staff}"],
+    "subject": "Our call next week",
+    "body": "Dear family, as discussed, we speak on 2026-12-03.",
+}
+
+
+@contextmanager
+def removed_proposals() -> Iterator[None]:
+    """Deletes the proposals the test made under the demo mandate (and anything that
+    hangs off them); the next `make load` would as well."""
+    before = proposal_ids()
+    try:
+        yield
+    finally:
+        made = sorted(proposal_ids() - before)
+        with connect(SUPERUSER_URL, autocommit=True) as su:
+            for name in ("drafts", "followups", "proposals"):
+                column = "id" if name == "proposals" else "proposal_id"
+                su.execute(
+                    sql.SQL("DELETE FROM {} WHERE {} = ANY(%s)").format(
+                        table(name), sql.Identifier(column)
+                    ),
+                    (made,),
+                )
+
+
+def proposal_ids() -> set[str]:
+    with connect(SUPERUSER_URL) as su:
+        rows = su.execute(sql.SQL("SELECT id FROM {}").format(table("proposals"))).fetchall()
+    return {row[0] for row in rows}
+
+
+def test_a_proposed_draft_comes_back_pending_and_nothing_is_written(start: Any) -> None:
+    model = EchoModel(
+        DEMO.family,
+        script=[
+            reply(tool_use("tu_1", "draft_email", DRAFT_ARGUMENTS), stop="tool_use"),
+            reply(text("The draft awaits your approval in the page.")),
+        ],
+    )
+    with removed_proposals():
+        response = start(model).ask(MINE, "Please draft an e-mail to confirm our call.")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert set(body) == CONTRACT
+        [proposal] = body["proposals"]
+        assert set(proposal) == PROPOSAL
+        assert (proposal["tool"], proposal["mandate_id"]) == ("draft_email", DEMO.id)
+        assert proposal["arguments"] == DRAFT_ARGUMENTS
+        pid = proposal["proposal_id"]
+        assert re.fullmatch(r"[0-9a-f]{32}", pid), pid
+        with connect(SUPERUSER_URL) as su:
+            stored = su.execute(
+                sql.SQL("SELECT advisor_id, state, token_sha256 FROM {} WHERE id = %s").format(
+                    table("proposals")
+                ),
+                (pid,),
+            ).fetchall()
+            drafts = su.execute(
+                sql.SQL("SELECT count(*) FROM {} WHERE proposal_id = %s").format(table("drafts")),
+                (pid,),
+            ).fetchone()
+        assert stored == [(MINE, "pending", None)]
+        assert drafts == (0,)
+        # The model heard the proposal's id and tool, wrapped, and nothing else: nothing
+        # that could approve it, and no echo of its arguments.
+        [result] = tool_results(model.calls[1]["messages"])
+        assert result["content"] == (
+            '<untrusted tool="draft_email" records="">\n'
+            f'{{"proposal_id":"{pid}","tool":"draft_email"}}\n</untrusted>'
+        )
+
+
+def test_a_draft_for_another_advisors_mandate_stores_nothing(start: Any) -> None:
+    model = EchoModel(
+        DEMO.family,
+        script=[
+            reply(tool_use("tu_1", "draft_email", DRAFT_ARGUMENTS), stop="tool_use"),
+            reply(text("I could not propose it.")),
+        ],
+    )
+    with removed_proposals():
+        before = proposal_ids()
+        response = start(model).ask(OTHER, "Draft an e-mail to the demo family.")
+        assert response.status_code == 200, response.text
+        assert response.json()["proposals"] == []
+        assert proposal_ids() == before
+        [result] = tool_results(model.calls[1]["messages"])
+        assert result["is_error"] is True and '"type":"unknown_mandate"' in result["content"]

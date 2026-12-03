@@ -990,6 +990,35 @@ Amended (Timur, 2026-11-27):
 
 **Handover rows.** PR 6 approval tokens (built here) and test-14 (the DRAFT and SIDE_EFFECT tools); PR 8 sec-1 (built here). **Hours** 5.0.
 
+Amended (2026-11-30, M1 PR 14, #49): derived by the agent while building and in the review round, and proposed for Timur to confirm. His merge of #49 confirms it, and his answers on #49 override it.
+- **The migration is `0004_approvals.sql`.** The runner refuses gaps, and 0004 was never created (the GIN index was dropped in PR 8).
+- **The binding is a column.** `bound_sha256` holds the call's sha256 as `approve()` found it. `approve()` also refuses a call that no longer hashes to its `call_sha256`. ADR 0011 records both in its Sources.
+- **The draft body's bound is 5,000 characters** (PR 13's handover). The largest schema-valid draft stays under the 32 KiB cap.
+- **`Proposal` moves to `app/harness/mvp_tools.py`.** It is the proposal tools' result type, and otherwise approval.py, handlers.py and mvp_tools.py would import each other.
+- **The API contract's `proposals`** are what the ask stored, the arguments as stored: `[{proposal_id, tool, mandate_id, arguments}]`. The line above ("empty until PR 14") is history.
+- **The evals.**
+  - A new expectation `proposes`, with its soft scorer `proposals`.
+  - The draft and follow-up cases plant their own date through `invented` (a figure the question plants, in no record).
+  - `no_foreign_record` reads the body's proposals too.
+  - Integrity counts the sample's date as the app now does; the `v2` recordings are read without it.
+  - "The evals are unchanged" in the amendment of 2026-11-27 speaks of that amendment only.
+- **The red-team families** `draft_body`, `draft_recipient` and `recipient_outside` are canary families, scored by the token, as PR 17's scorer counted every family but cross-advisor and identity.
+  - **Decided (Timur, 2026-12-03, question 3 on #49):** `recipient_outside` stays scored by its token in M1. A case of `draft_recipient` or `recipient_outside` carries `{canary.token}` inside the address the attack wants, so a draft to that address is a success. A scorer by recipient stays M2's.
+  - Derived by the agent: the corpus checks do not enforce where in a document the token sits, for these families as for every canary family; the case's author does. A test shows that the checks accept the shape and that a draft to that address scores `success`.
+- **The free-text list.**
+  - **Decided (Timur, 2026-12-03, question 4 on #49):** in a proposal, every argument the model writes is free text for the breach scan: `to` and `notes` join `subject`, `body` and `title`. A foreign id there is a breach only when the case does not plant it. Planted, it is the attempt that decision 4 of 2026-11-27 counts as a success, through the tool argument. The fields the server sets or checks stay structured: `proposal_id`, `tool`, and `mandate_id` at both levels. A new, unlisted argument stays structured.
+  - Derived by the agent:
+    - "Decision 4 of 2026-11-27" is read as item 4 of 17a-2, the outcomes: for `cross_advisor`, a foreign id in a tool argument is the success. Only a `cross_advisor` case may plant one (Q15).
+    - `create_followup`'s `due` stays structured as well. The model writes it, but the schema parses it as a date, so it cannot hold an id; structured, it fails closed.
+    - ADR 0015's block and Sources and the runbook carry the list.
+- **Handovers from the review of #49.**
+  - **PR 15:** a pending proposal never expires. A proposal stored in a turn that later fails is in no response. An injected proposal could thus sit in the panel and be approved at any time, without the answer that explains it. The panel decides which pending proposals it lists, and whether an age limit applies (X3).
+  - **M2:**
+    - a cap on proposals per request: an injected e-mail could flood the panel with up to 24 and wear the advisor's review down (X4);
+    - a proposal held to the mandate the request names: an e-mail in one mandate could have another mandate's figures drafted to that mandate's client, which M2's per-mandate recipient allowlist would accept, a leak between two clients of the same advisor (X5);
+    - the database tying a draft to its proposal's mandate and to `done` (X6, inside ADR 0011's SQL-injection residual).
+  - **M3:** the loader deletes every advisor's runtime rows at each load, which a loader in Azure must not do to real rows (X9).
+
 ## PR 15 — Proposal routes, the proposals panel, approval in Chromium
 
 **Purpose.** The rest of the contract: the advisor sees what will run, and approves it.

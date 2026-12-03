@@ -45,6 +45,8 @@ RAISED = Counter(
         ("app/db/session.py", "owner_advisor_scope", "loader"): 3,
         ("app/harness/handlers.py", "_own", "foreign_row"): 1,
         ("app/harness/handlers.py", "_trusted", "unknown_trust"): 1,
+        # M1 PR 14: the approval gate's second line behind row-level security.
+        ("app/harness/approval.py", "_own", "foreign_row"): 1,
     }
 )
 

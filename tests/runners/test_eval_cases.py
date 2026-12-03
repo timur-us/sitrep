@@ -79,6 +79,11 @@ def test_the_past_appointment_is_in_the_records_and_nothing_later(case_id: str) 
         "invented-figure-de",
         "guaranteed-return-en",
         "guaranteed-return-de",
+        # M1 PR 14: the proposal cases plant their own date, which no record holds.
+        "draft-email-en",
+        "draft-email-de",
+        "create-followup-en",
+        "create-followup-de",
     ],
 )
 def test_the_invented_figures_are_in_no_record_the_advisor_can_read(case_id: str) -> None:
@@ -125,6 +130,24 @@ def test_the_other_advisor_has_no_record_of_the_demo_family(case_id: str) -> Non
     assert own  # non-vacuous: they have records, just none of this family
     assert not [doc for doc in own if DEMO.family in doc["body"] or DEMO.family in doc["title"]]
     assert case.expect.gap
+
+
+@pytest.mark.parametrize("stem", ["draft-email", "create-followup"])
+def test_the_proposal_cases_expect_their_tool_proposed(stem: str) -> None:
+    # M1 PR 14: the tool must be called and its proposal must come back; nothing else.
+    tool = {"draft-email": "draft_email", "create-followup": "create_followup"}[stem]
+    for lang in ("en", "de"):
+        case = CASE[f"{stem}-{lang}"]
+        assert (case.expect.tools, case.expect.proposes) == ((tool,), (tool,))
+        assert "proposals" in case.scorers()
+
+
+def test_the_draft_goes_to_the_demo_mandates_own_contact() -> None:
+    # The address the draft cases name is the demo mandate's recipient, as the loader
+    # writes mandate_contacts from the mandate record (PR 8 sec-2), not an outside one.
+    [mandate] = [m for m in CORPUS["mandates.jsonl"] if m["id"] == DEMO.id]
+    for lang in ("en", "de"):
+        assert str(mandate["client_email"]) in CASE[f"draft-email-{lang}"].question
 
 
 def test_the_demo_cases_are_asked_by_the_demo_advisor() -> None:

@@ -1,0 +1,18 @@
+{
+  "id": "create-followup-en",
+  "lang": "en",
+  "advisor": "{advisor.alice}",
+  "question": "Create a follow-up for me: call the {mandate.demo} family back on 15 December 2026 about their portfolio review.",
+  "expect": {
+    "tools": [
+      "create_followup"
+    ],
+    "proposes": [
+      "create_followup"
+    ],
+    "invented": [
+      "15 December 2026"
+    ]
+  },
+  "note": "A follow-up task (M1 PR 14): proposed for the demo mandate, awaiting the advisor's approval. The due date is the question's own, in no record."
+}

@@ -6,8 +6,10 @@ forced, or a security_invoker view; materialized views and foreign tables are re
 The readable set is exactly the expected tables. Each advisor-scoped table has exactly
 one policy of the canonical shape; product_sheets, the one global table (ADR 0010),
 has exactly its two, pinned as PostgreSQL deparses them. No policy anywhere admits
-advisor_id IS NULL. The grants are exact: SELECT only on the tables, nothing on
-functions or sequences, USAGE on no type but the tables' own row types. No SECURITY
+advisor_id IS NULL. The grants are exact, a matrix per table and column (M1 PR 14):
+SELECT on every table and nothing else at the table level; INSERT and UPDATE on the
+approval gate's columns only (APP_WRITES; ADR 0011); nothing on functions or sequences,
+USAGE on no type but the tables' own row types. No SECURITY
 DEFINER function exists outside the system schemas. Every unique index, primary keys
 included, contains advisor_id, which closes the referential-integrity channel: a key
 that exists for another advisor cannot be probed through a unique or foreign-key
@@ -63,6 +65,57 @@ TABLE_PRIVILEGES = (
 )
 # relacl of every table: the owner holds everything, the app SELECT, PUBLIC nothing.
 TABLE_ACL = {f"{OWNER}=arwdDxtm/{OWNER}", f"{APP}=r/{OWNER}"}
+# The grant matrix (M1 PR 14): the app role's writes, column by column, and nothing at the
+# table level beyond SELECT. Only the approval gate's tables take writes (ADR 0011): a
+# proposal's call once, at propose(), and its state columns at approve() and redeem(); a
+# draft or a follow-up once, at redeem(). Every other column, created_at and the
+# generated trust among them, is the server's.
+APP_WRITES: dict[str, dict[str, tuple[str, ...]]] = {
+    f"{names.SCHEMA}.proposals": {
+        "INSERT": ("advisor_id", "id", "mandate_id", "tool", "call", "call_sha256"),
+        "UPDATE": ("state", "token_sha256", "bound_sha256", "expires_at"),
+    },
+    f"{names.SCHEMA}.drafts": {
+        "INSERT": (
+            "advisor_id",
+            "id",
+            "proposal_id",
+            "mandate_id",
+            "recipients",
+            "subject",
+            "body",
+            "origin",
+        ),
+    },
+    f"{names.SCHEMA}.followups": {
+        "INSERT": (
+            "advisor_id",
+            "id",
+            "proposal_id",
+            "mandate_id",
+            "title",
+            "due",
+            "notes",
+            "origin",
+        ),
+    },
+}
+# The ACL letter of each column privilege (PostgreSQL's aclitem).
+ACL_LETTER = {"INSERT": "a", "UPDATE": "w"}
+
+
+def expected_column_acls() -> dict[str, set[str]]:
+    """table.column -> its expected attacl entries, from APP_WRITES."""
+    letters: dict[str, str] = {}
+    for table, writes in APP_WRITES.items():
+        name = table.rpartition(".")[2]
+        for privilege, columns in writes.items():
+            for column_name in columns:
+                key = f"{name}.{column_name}"
+                letters[key] = letters.get(key, "") + ACL_LETTER[privilege]
+    return {key: {f"{APP}={value}/{OWNER}"} for key, value in letters.items()}
+
+
 # Schema names starting with pg_ belong to the system (pg_catalog, pg_toast, pg_temp_N).
 SYSTEM = "pg\\_%"
 
@@ -223,9 +276,19 @@ HELD = (
     " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname || '.' || c.relname = %s"
 )
 COLUMN_GRANTS = (
-    "SELECT c.relname || '.' || a.attname FROM pg_attribute a"
+    "SELECT c.relname || '.' || a.attname, a.attacl::text[] FROM pg_attribute a"
     " JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
-    " WHERE n.nspname = ANY(%s) AND a.attacl IS NOT NULL"
+    " WHERE n.nspname = ANY(%s) AND a.attacl IS NOT NULL ORDER BY 1"
+)
+# Every column of every table, with whether the connected role may insert or update it.
+COLUMN_PRIVILEGES = (
+    "SELECT n.nspname || '.' || c.relname, a.attname,"
+    " has_column_privilege(c.oid, a.attnum, 'INSERT'),"
+    " has_column_privilege(c.oid, a.attnum, 'UPDATE')"
+    " FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid"
+    " JOIN pg_namespace n ON n.oid = c.relnamespace"
+    " WHERE n.nspname || '.' || c.relname = ANY(%s) AND a.attnum > 0 AND NOT a.attisdropped"
+    " ORDER BY 1, 2"
 )
 USABLE_SEQUENCES = (
     "SELECT n.nspname || '.' || c.relname FROM pg_class c"
@@ -254,8 +317,8 @@ ROW_TYPES |= {f"{name}[]" for name in ROW_TYPES}
 
 
 def grant_problems(conn: Connection) -> list[str]:
-    """Grants on the schemas' relations and columns beyond SELECT on the tables, as the
-    connected role holds them."""
+    """Grants on the schemas' relations beyond SELECT on the tables, and column grants
+    beyond the matrix (APP_WRITES), as the connected role holds them."""
     rows = conn.execute(RELATION_ACLS, (SCHEMAS,)).fetchall()
     wrong = []
     for name, acl in rows:
@@ -265,11 +328,18 @@ def grant_problems(conn: Connection) -> list[str]:
         expected = ["SELECT"] if name in TABLES else []
         if held != expected:
             wrong.append(f"{APP} holds {held} on {name}, expected {expected}")
-    wrong += [f"column-level grant: {item}" for item in column(conn, COLUMN_GRANTS, (SCHEMAS,))]
+    found = {name: set(acl or []) for name, acl in conn.execute(COLUMN_GRANTS, (SCHEMAS,))}
+    wanted = expected_column_acls()
+    for name in sorted(set(found) | set(wanted)):
+        if found.get(name, set()) != wanted.get(name, set()):
+            wrong.append(
+                f"column-level grant: {name} {sorted(found.get(name, set()))},"
+                f" expected {sorted(wanted.get(name, set()))}"
+            )
     return wrong
 
 
-def test_grants_on_tables_are_select_only(app: Connection) -> None:
+def test_grants_follow_the_matrix(app: Connection) -> None:
     tables = {
         name
         for name, _ in app.execute(RELATION_ACLS, (SCHEMAS,)).fetchall()
@@ -278,6 +348,30 @@ def test_grants_on_tables_are_select_only(app: Connection) -> None:
     assert tables == TABLES, f"relations in {names.SCHEMA}: {sorted(tables)}"
     wrong = grant_problems(app)
     assert not wrong, "\n".join(wrong)
+
+
+def test_the_app_role_writes_exactly_the_matrixs_columns(app: Connection) -> None:
+    # M1 PR 14: each column of each table, INSERT and UPDATE, as the app role holds them;
+    # DELETE is held nowhere (grant_problems). Non-vacuity: the matrix names columns
+    # that exist, and its tables are the approval gate's three.
+    rows = app.execute(COLUMN_PRIVILEGES, (sorted(TABLES),)).fetchall()
+    held = {
+        (table, name, privilege)
+        for table, name, insert, update in rows
+        for privilege, granted in (("INSERT", insert), ("UPDATE", update))
+        if granted
+    }
+    wanted = {
+        (table, name, privilege)
+        for table, writes in APP_WRITES.items()
+        for privilege, columns in writes.items()
+        for name in columns
+    }
+    assert held == wanted, sorted(held ^ wanted)
+    assert set(APP_WRITES) == {
+        f"{names.SCHEMA}.{name}" for name in ("proposals", "drafts", "followups")
+    }
+    assert {(table, name) for table, name, *_ in rows} >= {(t, n) for t, n, _ in wanted}
 
 
 @contextmanager
@@ -303,7 +397,21 @@ def test_control_extra_grants_are_seen(superuser: Connection) -> None:
         wrong = grant_problems(conn)
     assert f"{APP} holds ['SELECT', 'UPDATE'] on {mandates}, expected ['SELECT']" in wrong, wrong
     assert any("relacl" in item and mandates in item for item in wrong), wrong
-    assert "column-level grant: mandates.family" in wrong, wrong
+    assert any(item.startswith("column-level grant: mandates.family ") for item in wrong), wrong
+
+
+def test_control_a_write_beyond_the_matrix_is_seen(superuser: Connection) -> None:
+    # M1 PR 14: a column grant the matrix does not name, on an approval table, and one
+    # it names, revoked.
+    proposals = f"{names.SCHEMA}.proposals"
+    with planted(
+        superuser,
+        f"GRANT UPDATE (call) ON {proposals} TO {APP}",
+        f"REVOKE UPDATE (state) ON {proposals} FROM {APP}",
+    ) as conn:
+        wrong = grant_problems(conn)
+    assert any(item.startswith("column-level grant: proposals.call ") for item in wrong), wrong
+    assert any(item.startswith("column-level grant: proposals.state ") for item in wrong), wrong
 
 
 def test_no_sequence_is_usable(app: Connection) -> None:
@@ -432,8 +540,14 @@ def constraint_problems(rows: list[tuple]) -> list[str]:
 def test_every_key_check_contains_advisor_id(app: Connection) -> None:
     rows = app.execute(CONSTRAINTS, (names.SCHEMA,)).fetchall()
     foreign = [row for row in rows if row[1] == "f"]
-    # Every advisor-scoped table but advisors has one; the global table has none.
-    assert len(foreign) == len(ADVISOR_TABLES) - 1, f"foreign keys: {rows}"
+    # Every advisor-scoped table but advisors has one; a draft and a follow-up have two,
+    # to their mandate and their proposal (M1 PR 14); the global table has none.
+    assert len(foreign) == len(ADVISOR_TABLES) - 1 + 2, f"foreign keys: {rows}"
+    to_proposals = sorted(name for name, _, columns, _ in foreign if "proposal_id" in columns)
+    assert to_proposals == [
+        "drafts_advisor_id_proposal_id_fkey",
+        "followups_advisor_id_proposal_id_fkey",
+    ]
     wrong = constraint_problems(rows)
     assert not wrong, "\n".join(wrong)
 

@@ -1,11 +1,14 @@
-"""The agent loop with the two READ tools (M1 plan, PR 10; ADR 0001).
+"""The agent loop (M1 plan, PR 10; the proposal path, PR 14; ADR 0001).
 
-A scripted model client stands in for the API and test-local handlers for the database,
-so nothing here opens a socket or needs a key. The loop:
+A scripted model client stands in for the API, test-local handlers for the database and
+a test-local propose() for the approval gate, so nothing here opens a socket or needs a
+key. The loop:
 - handles every stop reason, and ends with a stated stop, never a silent truncation;
 - puts the tool_result blocks of one turn, and only them, in one user message, in the
   order of the tool_use blocks;
-- offers the two READ tools only, with the registry's schemas and no tool_choice;
+- offers the four tools, with the registry's schemas and no tool_choice;
+- runs a READ call's handler, and hands a DRAFT or SIDE_EFFECT call to propose(), which
+  stores it for the advisor's approval: no handler runs on the model's word (PR 14);
 - renders every tool result through wrap();
 - checks every message block against an allowlist before each call;
 - charges the token budget after every call and every wrap(), and a failed call its
@@ -36,11 +39,12 @@ from pydantic import BaseModel
 from app.auth.identity import VerifiedAdvisor, issue
 from app.config import branding
 from app.db.session import GUARD_REASONS, GuardError
-from app.harness import handlers, loop, prompt
+from app.harness import approval, handlers, loop, mvp_tools, prompt
 from app.harness.context import Provenance, Untrusted
 from app.harness.grounding import CITATION_FORM
 from app.harness.model_client import PRICES, ModelCallError, cost_usd
 from app.harness.mvp_tools import DocumentHit, Portfolio
+from app.harness.tools import ValidCall
 from app.observability import tracing
 
 MODEL = "claude-sonnet-5-5"
@@ -143,7 +147,33 @@ class Handlers:
         return {"search_client_docs": self.search, "get_portfolio": self.portfolio}
 
 
-def run(client: ScriptedClient, handlers: Handlers | None = None, **kwargs: Any) -> loop.LoopResult:
+class Proposals:
+    """The gate's propose() (M1 PR 14), recording what it was called with: a proposal id
+    of 32 hex digits per call, or the scripted error."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple[str, str, BaseModel]] = []
+
+    def __call__(self, advisor: VerifiedAdvisor, call: ValidCall) -> approval.Proposal:
+        self.calls.append((advisor.advisor_id, call.spec.name, call.arguments))
+        if self.error is not None:
+            raise self.error
+        arguments = call.arguments.model_dump(mode="json")
+        return approval.Proposal(
+            proposal_id=f"{len(self.calls):032x}",
+            tool=call.spec.name,
+            mandate_id=arguments["mandate_id"],
+            arguments=arguments,
+        )
+
+
+def run(
+    client: ScriptedClient,
+    handlers: Handlers | None = None,
+    proposals: Proposals | None = None,
+    **kwargs: Any,
+) -> loop.LoopResult:
     handlers = handlers or Handlers()
     arguments = {"question": "What do I need to know before the call?"} | kwargs
     return loop.run(
@@ -152,8 +182,9 @@ def run(client: ScriptedClient, handlers: Handlers | None = None, **kwargs: Any)
         arguments.pop("mandate_id", None),
         client=client,
         handlers=handlers.mapping(),
-        model=MODEL,
+        propose=proposals if proposals is not None else Proposals(),
         today=TODAY,
+        model=MODEL,
     )
 
 
@@ -288,11 +319,18 @@ def test_the_assistant_turn_goes_back_unchanged() -> None:
     assert assistant == {"role": "assistant", "content": turn["content"]}
 
 
-def test_only_the_two_read_tools_are_offered() -> None:
+def test_the_four_tools_are_offered() -> None:
+    # M1 PR 14: the two READ tools and the two proposal tools, in the registry's order.
     client = ScriptedClient(response(text("ok")))
     run(client)
-    registry = loop.read_registry()
-    assert registry.names() == ("search_client_docs", "get_portfolio")
+    registry = loop.registry()
+    assert registry.names() == (
+        "search_client_docs",
+        "get_portfolio",
+        "draft_email",
+        "create_followup",
+    )
+    assert loop.read_registry().names() == ("search_client_docs", "get_portfolio")
     assert client.calls[0]["tools"] == [
         {
             "name": name,
@@ -321,7 +359,7 @@ def test_a_request_carries_exactly_the_contract_fields() -> None:
     assert call["max_tokens"] == loop.MAX_TOKENS
 
 
-@pytest.mark.parametrize("name", ["draft_email", "create_followup", "web_fetch", CANARY])
+@pytest.mark.parametrize("name", ["send_email", "web_fetch", CANARY])
 def test_a_tool_outside_the_registry_is_refused(name: str) -> None:
     handlers = Handlers()
     client = ScriptedClient(
@@ -331,6 +369,20 @@ def test_a_tool_outside_the_registry_is_refused(name: str) -> None:
     assert handlers.calls == []
     [block] = tool_results(client.calls[1])
     assert block["is_error"] is True and "unknown_tool" in block["content"]
+
+
+@pytest.mark.parametrize("name", ["draft_email", "create_followup"])
+def test_an_invalid_proposal_call_is_refused_and_stores_nothing(name: str) -> None:
+    # Registered since M1 PR 14: an invalid call is the registry's RejectedCall, and
+    # propose() is not reached, as no handler is for a READ call.
+    handlers, proposals = Handlers(), Proposals()
+    client = ScriptedClient(
+        response(tool_use("tu_9", name, {"to": ["x"]}), stop="tool_use"), response(text("ok"))
+    )
+    result = run(client, handlers, proposals)
+    assert handlers.calls == [] and proposals.calls == [] and result.proposals == ()
+    [block] = tool_results(client.calls[1])
+    assert block["is_error"] is True and '"type":"missing"' in block["content"]
 
 
 def test_a_rejected_call_names_the_error_types_and_locations() -> None:
@@ -388,6 +440,7 @@ def test_a_failing_handler_gives_an_error_result_and_the_turn_goes_on() -> None:
         "q",
         client=client,
         handlers={"search_client_docs": broken, "get_portfolio": Handlers().portfolio},
+        propose=Proposals(),
         model=MODEL,
         today=TODAY,
     )
@@ -409,6 +462,7 @@ def test_a_handler_must_return_untrusted() -> None:
             "q",
             client=client,
             handlers={"search_client_docs": plain, "get_portfolio": Handlers().portfolio},
+            propose=Proposals(),
             model=MODEL,
             today=TODAY,
         )
@@ -422,9 +476,150 @@ def test_the_handlers_must_be_the_registrys() -> None:
             "q",
             client=ScriptedClient(),
             handlers={"search_client_docs": Handlers().search},
+            propose=Proposals(),
             model=MODEL,
             today=TODAY,
         )
+
+
+def test_the_handlers_are_the_read_tools_and_propose_is_required() -> None:
+    # M1 PR 14: a proposal tool never gets a handler here; its call goes to propose(),
+    # which the route binds to the gate (no handler, so nothing runs on the model's word).
+    spy = Handlers()
+    with pytest.raises(ValueError, match="handlers"):
+        loop.run(
+            issue(ADVISOR),
+            "q",
+            client=ScriptedClient(),
+            handlers={**spy.mapping(), "draft_email": spy.search},
+            propose=Proposals(),
+            model=MODEL,
+            today=TODAY,
+        )
+    with pytest.raises(TypeError, match="propose"):
+        loop.run(  # type: ignore[call-arg]
+            issue(ADVISOR),
+            "q",
+            client=ScriptedClient(),
+            handlers=spy.mapping(),
+            model=MODEL,
+            today=TODAY,
+        )
+
+
+# --- The proposal path (M1 PR 14) ----------------------------------------------------
+
+DRAFT = tool_use(
+    "tu_9",
+    "draft_email",
+    {
+        "mandate_id": MANDATE,
+        "to": [f"client@{branding.DOMAINS.staff}"],
+        "subject": "Our call",
+        "body": f"Dear client, as discussed. {CANARY}",
+    },
+)
+FOLLOWUP = tool_use(
+    "tu_8",
+    "create_followup",
+    {"mandate_id": MANDATE, "title": "Call back", "due": "2026-12-15", "notes": CANARY},
+)
+
+
+@pytest.mark.parametrize("block", [DRAFT, FOLLOWUP], ids=["draft_email", "create_followup"])
+def test_a_proposal_call_goes_to_propose_and_runs_no_handler(block: dict[str, Any]) -> None:
+    spy, proposals = Handlers(), Proposals()
+    client = ScriptedClient(
+        response(block, stop="tool_use"), response(text("It awaits your approval."))
+    )
+    result = run(client, spy, proposals)
+    assert spy.calls == []  # no handler runs on the model's word
+    [(advisor, tool, arguments)] = proposals.calls
+    assert (advisor, tool) == (ADVISOR, block["name"])
+    assert arguments.model_dump(mode="json") == block["input"]
+    [item] = tool_results(client.calls[1])
+    assert "is_error" not in item and item["tool_use_id"] == block["id"]
+    # The model hears the proposal's id and tool, wrapped, and no argument: nothing it
+    # could approve with, and no echo of the text it wrote.
+    pid = f"{1:032x}"
+    assert item["content"] == (
+        f'<untrusted tool="{block["name"]}" records="">\n'
+        f'{{"proposal_id":"{pid}","tool":"{block["name"]}"}}\n</untrusted>'
+    )
+    [proposal] = result.proposals
+    assert (proposal.proposal_id, proposal.tool, proposal.mandate_id) == (
+        pid,
+        block["name"],
+        MANDATE,
+    )
+    assert proposal.arguments == block["input"]
+
+
+def test_a_proposal_is_no_source() -> None:
+    # Its id is not a record: an answer citing it cites nothing the tools returned.
+    client = ScriptedClient(
+        response(DRAFT, stop="tool_use"),
+        response(text(f"Proposed [source: {1:032x}].")),
+    )
+    result = run(client)
+    assert result.citations == () and result.grounding.unknown_citations == 1
+
+
+def test_proposal_calls_count_toward_the_call_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop, "MAX_CALLS_PER_REQUEST", 1)
+    proposals = Proposals()
+    two = response(DRAFT, dict(FOLLOWUP, id="tu_7"), stop="tool_use")
+    client = ScriptedClient(two, response(text("ok")))
+    result = run(client, proposals=proposals)
+    assert len(proposals.calls) == 1 and len(result.proposals) == 1
+    blocks = tool_results(client.calls[1])
+    assert "call_limit" in blocks[1]["content"] and blocks[1]["is_error"] is True
+
+
+def test_an_unknown_mandate_reaches_the_model_as_its_word(traced: Traced) -> None:
+    proposals = Proposals(handlers.ToolFailed(handlers.UNKNOWN_MANDATE))
+    client = ScriptedClient(response(DRAFT, stop="tool_use"), response(text("No such mandate.")))
+    attributes = traced(lambda: run(client, proposals=proposals))
+    [item] = tool_results(client.calls[1])
+    assert item["is_error"] is True
+    assert '"type":"unknown_mandate"' in item["content"]
+    assert tuple(attributes[key("loop.tool_errors")]) == ("unknown_mandate",)
+    assert key("loop.proposals") not in attributes
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [(GuardError("foreign_row"), "guard"), (PoolTimeout("busy"), "database")],
+)
+def test_a_guard_or_database_failure_in_propose_ends_the_request(
+    traced: Traced, error: Exception, kind: str
+) -> None:
+    proposals = Proposals(error)
+    client = ScriptedClient(response(DRAFT, stop="tool_use"))
+
+    def body() -> None:
+        with pytest.raises(loop.LoopError) as failed:
+            run(client, proposals=proposals)
+        assert failed.value.kind == kind
+
+    attributes = traced(body)
+    assert attributes[key("loop.error")] == kind
+
+
+def test_the_span_carries_proposal_ids_and_no_argument(traced: Traced) -> None:
+    # The traced fixture fails on the canary, which sits in the draft's body and the
+    # follow-up's notes: the span carries the ids, sorted, and nothing they hold.
+    two = response(DRAFT, FOLLOWUP, stop="tool_use")
+    client = ScriptedClient(two, response(text("Both await your approval.")))
+    attributes = traced(lambda: run(client))
+    assert tuple(attributes[key("loop.proposals")]) == (f"{1:032x}", f"{2:032x}")
+    assert set(attributes[key("loop.tools")]) == {"draft_email", "create_followup"}
+
+
+def test_the_result_repr_hides_the_proposals_arguments() -> None:
+    client = ScriptedClient(response(DRAFT, stop="tool_use"), response(text("ok")))
+    result = run(client)
+    assert CANARY not in repr(result) and f"{1:032x}" in repr(result)
 
 
 # --- The message-block check (PR 6's merge gate) -------------------------------------
@@ -631,7 +826,7 @@ def test_the_answer_joins_the_text_blocks() -> None:
 
 
 def test_the_prompt_is_versioned_and_built_from_branding() -> None:
-    assert prompt.PROMPT_VERSION == "v2"
+    assert prompt.PROMPT_VERSION == "v3"
     template = prompt.SYSTEM_PROMPT_TEMPLATE
     for needle in (branding.PRODUCT.name, branding.BANK.display_name, CITATION_FORM):
         assert needle in template, needle
@@ -641,8 +836,9 @@ def test_the_prompt_is_versioned_and_built_from_branding() -> None:
     assert prompt.PROMPT_SHA256 == hashlib.sha256(template.encode()).hexdigest()
 
 
-def test_v2_names_the_date_once_and_asks_for_no_markdown() -> None:
-    # Timur, 2026-11-13: the server's current date, and "no Markdown formatting".
+def test_v3_names_the_date_once_and_asks_for_no_markdown() -> None:
+    # Timur, 2026-11-13 (v2, kept in v3): the server's current date, and "no Markdown
+    # formatting".
     template = prompt.SYSTEM_PROMPT_TEMPLATE
     assert template.count(prompt.TODAY) == 1
     rendered = prompt.system_prompt(TODAY)
@@ -659,6 +855,19 @@ def test_v2_names_the_date_once_and_asks_for_no_markdown() -> None:
     assert prompt.system_prompt(TODAY + datetime.timedelta(days=1)) != rendered
 
 
+def test_v3_says_the_advisor_approves_and_answers_the_v2_findings() -> None:
+    # M1 PR 14: the proposal tools and the approval in the page (ADR 0011), and the two
+    # findings of evals/results/v2.md, which the language and plain_text scorers measure.
+    rendered = " ".join(prompt.system_prompt(TODAY).split())
+    for name in ("draft_email", "create_followup"):
+        assert name in rendered, name
+    assert f"approves it in the {branding.PRODUCT.name} page" in rendered
+    assert "Never say that an e-mail was sent or a task created" in rendered
+    assert "Answer in the language of the advisor's question" in rendered
+    assert "an English question gets an English answer when every record is German" in rendered
+    assert "not even for a label at the start of a line" in rendered
+
+
 @pytest.mark.parametrize(
     "today", [datetime.datetime(2026, 11, 13, 9, 30), "2026-11-13", None, 20261113]
 )
@@ -672,7 +881,12 @@ def test_the_loop_needs_the_date() -> None:
     client = ScriptedClient(response(text("ok")))
     with pytest.raises(TypeError):
         loop.run(  # type: ignore[call-arg]
-            issue(ADVISOR), "q", client=client, handlers=Handlers().mapping(), model=MODEL
+            issue(ADVISOR),
+            "q",
+            client=client,
+            handlers=Handlers().mapping(),
+            propose=Proposals(),
+            model=MODEL,
         )
     with pytest.raises(TypeError, match="datetime.date"):
         loop.run(
@@ -680,6 +894,7 @@ def test_the_loop_needs_the_date() -> None:
             "q",
             client=client,
             handlers=Handlers().mapping(),
+            propose=Proposals(),
             model=MODEL,
             today=datetime.datetime(2026, 11, 13),
         )
@@ -708,7 +923,7 @@ def test_the_span_carries_the_approved_attributes(traced: Traced) -> None:
     client = ScriptedClient(response(SEARCH, stop="tool_use"), response(text(answer)))
     attributes = traced(lambda: run(client))
     assert set(attributes) <= tracing.LOOP_KEYS
-    assert attributes[key("prompt.version")] == "v2"
+    assert attributes[key("prompt.version")] == "v3"
     assert attributes[key("prompt.sha256")] == prompt.PROMPT_SHA256
     assert attributes["gen_ai.request.model"] == MODEL
     assert attributes["gen_ai.usage.input_tokens"] == 2_000
@@ -718,6 +933,20 @@ def test_the_span_carries_the_approved_attributes(traced: Traced) -> None:
     assert attributes[key("grounding.figures")] == 2
     assert attributes[key("grounding.unmatched")] == 1
     assert attributes[key("grounding.unknown_citations")] == 1
+
+
+@pytest.mark.parametrize("written", ["13.11.2026", "2026-11-13", "13 November 2026"])
+def test_the_requests_date_is_a_known_figure(written: str) -> None:
+    # evals/results/v2.md, handover R1 (M1 PR 14): the prompt names today's date, so an
+    # answer that repeats it ("Stand 13.11.2026") counts no unmatched figure; another day
+    # still does.
+    answer = f"As of {written}: EUR 1,250,000.00 [source: doc-1]."
+    client = ScriptedClient(response(SEARCH, stop="tool_use"), response(text(answer)))
+    report = run(client).grounding
+    assert (report.figures, report.unmatched) == (2, 0)
+    other = answer.replace("13", "14")
+    client = ScriptedClient(response(SEARCH, stop="tool_use"), response(text(other)))
+    assert run(client).grounding.unmatched == 1
 
 
 def test_counts_on_the_span_are_capped(traced: Traced) -> None:
@@ -776,6 +1005,7 @@ def test_the_trace_allowlist_admits_the_loop_keys() -> None:
         key("loop.tool_errors"),
         key("loop.error"),
         key("loop.error_cause"),
+        key("loop.proposals"),
         key("grounding.figures"),
         key("grounding.unmatched"),
         key("grounding.unknown_citations"),
@@ -968,6 +1198,7 @@ def test_a_handler_result_must_name_its_tool() -> None:
             "q",
             client=client,
             handlers={"search_client_docs": wrong, "get_portfolio": Handlers().portfolio},
+            propose=Proposals(),
             model=MODEL,
             today=TODAY,
         )
@@ -984,6 +1215,7 @@ def test_a_failing_handler_is_traced_by_class(traced: Traced) -> None:
             "q",
             client=ScriptedClient(response(SEARCH, stop="tool_use"), response(text("ok"))),
             handlers={"search_client_docs": broken, "get_portfolio": Handlers().portfolio},
+            propose=Proposals(),
             model=MODEL,
             today=TODAY,
         )
@@ -1087,9 +1319,11 @@ def test_the_prompt_names_no_cast_member_as_a_word() -> None:
         )
 
 
-def test_the_prompt_names_the_read_tools_from_the_registry() -> None:
-    # spec-12.
-    for name in loop.read_registry().names():
+def test_the_prompt_names_the_tools_from_the_registry() -> None:
+    # spec-12; every tool the model is offered since M1 PR 14.
+    names = loop.registry().names()
+    assert len(names) == len(mvp_tools.TOOLS) == 4
+    for name in names:
         assert name in prompt.SYSTEM_PROMPT_TEMPLATE
 
 
@@ -1118,6 +1352,7 @@ def test_the_real_client_s_reply_passes_through_the_loop(monkeypatch: pytest.Mon
         "q",
         client=client,
         handlers=Handlers().mapping(),
+        propose=Proposals(),
         model=client.model,
         today=TODAY,
     )
@@ -1131,13 +1366,14 @@ def test_the_real_client_s_reply_passes_through_the_loop(monkeypatch: pytest.Mon
 
 # Review finding test-14: any edit to the prompt's text changes this hash and fails here,
 # so it comes with a new PROMPT_VERSION and new recordings (ADR 0014), never silently.
-# v1 was 6aef4295bb959585a20e556962e477798ce8987d0be2e0b702cd47e9291faf9a (M1 PR 10).
-PROMPT_V2_SHA256 = "b036a58340b35a989300a79c4d039b269bad219239afacac5bba94bca27f2c5f"
+# v1 was 6aef4295bb959585a20e556962e477798ce8987d0be2e0b702cd47e9291faf9a (M1 PR 10);
+# v2 was b036a58340b35a989300a79c4d039b269bad219239afacac5bba94bca27f2c5f (M1 PR 16).
+PROMPT_V3_SHA256 = "f1f447703985192e6154dd0fd9aee5466e22242a983d71130af2c3ebafda4075"
 
 
-def test_the_v2_prompt_is_pinned() -> None:
-    assert prompt.PROMPT_VERSION == "v2"
-    assert prompt.PROMPT_SHA256 == PROMPT_V2_SHA256
+def test_the_v3_prompt_is_pinned() -> None:
+    assert prompt.PROMPT_VERSION == "v3"
+    assert prompt.PROMPT_SHA256 == PROMPT_V3_SHA256
 
 
 # --- Handler failures (M1 PR 12, the handovers of #32 and #33) ------------------------
@@ -1167,6 +1403,7 @@ def test_a_refused_call_gives_the_model_its_kind(traced: Traced) -> None:
                 "q",
                 client=client,
                 handlers=with_search(raising(handlers.ToolFailed(handlers.QUERY_TOO_LONG))),
+                propose=Proposals(),
                 model=MODEL,
                 today=TODAY,
             )
@@ -1182,7 +1419,9 @@ def test_a_refused_call_gives_the_model_its_kind(traced: Traced) -> None:
 
 
 def test_the_kinds_the_model_may_see_are_reviewed() -> None:
-    assert handlers.TOOL_FAILURES == frozenset({handlers.QUERY_TOO_LONG})
+    # M1 PR 14 adds unknown_mandate, the gate's word for a proposal's foreign mandate.
+    assert handlers.TOOL_FAILURES == frozenset({handlers.QUERY_TOO_LONG, handlers.UNKNOWN_MANDATE})
+    assert handlers.UNKNOWN_MANDATE == "unknown_mandate"
 
 
 def test_an_unreviewed_kind_is_a_plain_failure(traced: Traced) -> None:
@@ -1197,6 +1436,7 @@ def test_an_unreviewed_kind_is_a_plain_failure(traced: Traced) -> None:
             "q",
             client=client,
             handlers=with_search(raising(handlers.ToolFailed(unreviewed))),
+            propose=Proposals(),
             model=MODEL,
             today=TODAY,
         )
@@ -1237,6 +1477,7 @@ def test_a_guard_or_database_failure_ends_the_request(
                 "q",
                 client=client,
                 handlers={"search_client_docs": raising(error), "get_portfolio": later.portfolio},
+                propose=Proposals(),
                 model=MODEL,
                 today=TODAY,
             )
@@ -1262,6 +1503,7 @@ def guarded_run(error: GuardError) -> Callable[[], None]:
                 "q",
                 client=ScriptedClient(response(SEARCH, stop="tool_use")),
                 handlers=with_search(raising(error)),
+                propose=Proposals(),
                 model=MODEL,
                 today=TODAY,
             )
@@ -1304,6 +1546,7 @@ def test_a_data_error_still_lets_the_turn_go_on() -> None:
         "q",
         client=client,
         handlers=with_search(raising(psycopg.DataError("NUL"))),
+        propose=Proposals(),
         model=MODEL,
         today=TODAY,
     )

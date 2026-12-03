@@ -3,8 +3,9 @@
 The API contract (docs/plans/m1-mvp-core.md): `{question, mandate_id?}` in; `answer`,
 `citations: [{record_id, title, kind, trust}]` (trust: Timur's answer 2 on #35, the
 record's own column, "internal" or "untrusted"), `grounding: {figures, unmatched,
-unknown_citations}`, `proposals` (empty until M1 PR 14), `usage: {input_tokens,
-output_tokens}`, `cost_usd`, `stop` and `trace_id` out. JSON only, with
+unknown_citations}`, `proposals: [{proposal_id, tool, mandate_id, arguments}]` (M1 PR
+14: what the request stored for the advisor's approval, the arguments as stored),
+`usage: {input_tokens, output_tokens}`, `cost_usd`, `stop` and `trace_id` out. JSON only, with
 `Cache-Control: no-store` (app/http/security_headers.py sets it on every path but the
 page). A request meets, in this order:
 
@@ -30,9 +31,13 @@ page). A request meets, in this order:
 6. The database (503): one advisor transaction opens and closes before the first model
    call, so a database that is down costs no model call.
 7. The loop (app/harness/loop.py) with the READ handlers bound to the app's pool and
-   embedder (read_handlers()), and the server's date, read once per request
-   (datetime.date.today(), the server's local date): the system prompt names it, so the
-   model can tell a past appointment from a future one (prompt v2, M1 PR 16). Each tool call opens and closes its own advisor
+   embedder (read_handlers()), the approval gate's propose() on the same pool (M1 PR 14,
+   ADR 0011: the loop gets propose() alone, so no path from it reaches approve() or
+   redeem(); a proposal is stored pending and nothing runs), and the server's date,
+   read once per request (datetime.date.today(), the server's local date): the system
+   prompt names it since v2 (M1 PR 16), so the model can tell a past appointment from a
+   future one, and the number guard counts it as known (M1 PR 14). Each tool call opens
+   and closes its own advisor
    transaction, so no connection is held while the model is called (PR 5b sec-5). The
    model client is wrapped in DeadlineClient: no model call starts DEADLINE_SECONDS or
    more after the request's clock started, and the request then ends with stop
@@ -81,8 +86,9 @@ from app.db.session import GuardError, advisor_transaction
 from app.embeddings.base import Embedder
 from app.embeddings.model_files import ModelFileError
 from app.harness import loop
+from app.harness.approval import Gate
 from app.harness.context import BudgetExceeded
-from app.harness.handlers import cited_records, read_handlers
+from app.harness.handlers import cited_records, proposal_handlers, read_handlers
 from app.harness.model import ModelClient
 from app.harness.model_client import ModelClientRefused, build_model_client
 from app.observability import tracing
@@ -333,6 +339,7 @@ def post_ask(
         failure, cause = "guard", error.reason
     if failure is not None:
         raise _failed(failure, cause)
+    gate = Gate(pool, loop.registry(), proposal_handlers())
     try:
         result = loop.run(
             advisor,
@@ -340,6 +347,7 @@ def post_ask(
             ask.mandate_id,
             client=DeadlineClient(client, began + DEADLINE_SECONDS, state.clock),
             handlers=read_handlers(pool, embedder),
+            propose=gate.propose,
             model=client.model,
             today=state.today(),
         )
@@ -367,7 +375,15 @@ def post_ask(
                 "unmatched": report.unmatched,
                 "unknown_citations": report.unknown_citations,
             },
-            "proposals": [],
+            "proposals": [
+                {
+                    "proposal_id": item.proposal_id,
+                    "tool": item.tool,
+                    "mandate_id": item.mandate_id,
+                    "arguments": dict(item.arguments),
+                }
+                for item in result.proposals
+            ],
             "usage": {
                 "input_tokens": result.usage.input_tokens,
                 "output_tokens": result.usage.output_tokens,

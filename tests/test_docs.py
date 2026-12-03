@@ -967,6 +967,20 @@ def test_adr_0011_block() -> None:
     assert not problems, "ADR 0011:\n" + "\n".join(problems)
 
 
+def test_adr_0011_pins_the_gate() -> None:
+    # M1 PR 14: app/harness/approval.py draws, hashes, times and binds the token as the
+    # block says, so a change to either side fails here.
+    from app.harness import approval
+
+    facts, problem = load_block(yaml_blocks(_adr_0011())[0])
+    assert problem is None and isinstance(facts, dict), problem
+    assert approval.TOKEN_BYTES == facts["token_bytes"]
+    assert approval.HASH == facts["hash"]
+    assert approval.TTL_SECONDS == facts["ttl_seconds"]
+    assert approval.SINGLE_USE is facts["single_use"] is True
+    assert list(approval.BINDING) == facts["binding"]
+
+
 GOOD_0011 = """\
 ```yaml
 token_bytes: 32
@@ -1511,6 +1525,38 @@ def test_adr_0007_records_the_guards_reason() -> None:
     missing = [reason for reason in sorted(session.GUARD_REASONS) if f"`{reason}`" not in line]
     assert not missing, f"ADR 0007's line does not name {missing}"
     assert "no new key" in line
+
+
+def _amendment(adr: str, pr: str) -> tuple[dict[str, str], str]:
+    """The ADR's sections, and its one Sources line that starts with `- M1 PR <pr>`."""
+    found = sorted(DECISIONS.glob(f"{adr}-*.md"))
+    assert len(found) == 1, found
+    text = found[0].read_text(encoding="utf-8")
+    parts = dict(sections(text))
+    items, _ = source_items(parts["Sources"])
+    lines = [item for item in items if item.startswith(f"- M1 PR {pr}:")]
+    assert len(lines) == 1, f"ADR {adr}: expected one M1 PR {pr} line in Sources, found {lines}"
+    return parts, lines[0]
+
+
+def test_adr_0007_approves_the_proposal_ids() -> None:
+    # M1 PR 14: one new loop key, the ids of the proposals a request stored.
+    from app.observability import tracing
+
+    parts, line = _amendment("0007", "14")
+    assert "14" in parts["Status"], parts["Status"]
+    assert f"`{tracing.LOOP['proposals']}`" in line
+    assert "never" in line and "arguments" in line
+
+
+def test_adr_0008_records_the_first_writes() -> None:
+    # M1 PR 14: the app role's first writes, the approval gate's, column by column.
+    parts, line = _amendment("0008", "14")
+    assert "14" in parts["Status"], parts["Status"]
+    for table in ("proposals", "drafts", "followups"):
+        assert f"`{table}`" in line, table
+    assert "ADR 0011" in line and "column" in line
+    assert "`SELECT` only" not in parts["Decision"]
 
 
 def test_the_runbook_names_every_eval_scorer() -> None:

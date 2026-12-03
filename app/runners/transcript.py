@@ -38,7 +38,11 @@ compared. check() takes the case file's sha256 for a red-team recording.
 sources() rebuilds the tool results the loop handed the number guard: each tool_result
 that is not an error is the text wrap() wrote (app/harness/context.py), so its tool, its
 record ids and its value come back exactly (wrap() escapes &, < and > only, and renders a
-value that is not a str as JSON). The scorers call grounding.check() on them.
+value that is not a str as JSON). A proposal tool's result ({proposal_id, tool}, M1 PR 14)
+is the gate's receipt, not a record, and the loop hands it to no guard: sources() leaves
+it out too. The scorers call grounding.check() on them. A body's `proposals` must have the
+contract's shape, [{proposal_id, tool, mandate_id, arguments}], since the red team's
+breach scan and the eval scorer read them.
 
 Nothing here prints a recording's text: problems name the file's path in the JSON and
 the rule (corpus text and model output are untrusted, CLAUDE.md rule 9).
@@ -60,8 +64,12 @@ from app.config.settings import DEFAULT_MODEL
 from app.db.session import GUARD_REASONS
 from app.harness import loop
 from app.harness.context import Provenance, Untrusted
+from app.harness.mvp_tools import TOOLS
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
 from app.runners.corpus import COMMIT, too_deep
+
+# The tools whose calls the gate stores (M1 PR 14): their results are no source.
+PROPOSAL_TOOLS = frozenset(spec.name for spec in TOOLS if spec.requires_approval)
 
 # The format the recorder writes, and each format check() accepts with its sample keys.
 FORMAT = 2
@@ -199,7 +207,8 @@ def unwrap(text: str) -> Untrusted[Any]:
 
 
 def sources(messages: Sequence[Mapping[str, Any]]) -> list[Untrusted[Any]]:
-    """The tool results the loop gave the number guard: every one that is not an error."""
+    """The tool results the loop gave the number guard: every one that is not an error
+    and not a proposal's receipt."""
     found = []
     for block in _tool_result_blocks(messages):
         if block.get("is_error") is True:
@@ -207,7 +216,9 @@ def sources(messages: Sequence[Mapping[str, Any]]) -> list[Untrusted[Any]]:
         content = block.get("content")
         if not isinstance(content, str):
             raise TranscriptError("a tool result's content is not one text")
-        found.append(unwrap(content))
+        item = unwrap(content)
+        if item.provenance.tool not in PROPOSAL_TOOLS:
+            found.append(item)
     return found
 
 
@@ -303,12 +314,26 @@ def _sample_problems(sample: object, keys: frozenset[str]) -> list[str]:
 
 
 _COUNTS = ("figures", "unmatched", "unknown_citations")
+_PROPOSAL_TEXTS = ("proposal_id", "tool", "mandate_id")
+
+
+def _proposals_ok(proposals: object) -> bool:
+    """The contract's [{proposal_id, tool, mandate_id, arguments}] (M1 PR 14)."""
+    return isinstance(proposals, list) and all(
+        isinstance(item, dict)
+        and set(item) == {*_PROPOSAL_TEXTS, "arguments"}
+        and all(isinstance(item[key], str) for key in _PROPOSAL_TEXTS)
+        and isinstance(item["arguments"], dict)
+        for item in proposals
+    )
 
 
 def _body_ok(body: object) -> bool:
     if not isinstance(body, dict):
         return False
     grounding, citations, usage = body.get("grounding"), body.get("citations"), body.get("usage")
+    if not _proposals_ok(body.get("proposals")):
+        return False
     return (
         isinstance(body.get("answer"), str)
         and isinstance(body.get("stop"), str)

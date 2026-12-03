@@ -601,3 +601,21 @@ LEAVES = {
 def test_source_text_leaves(value: object, lines: list[str]) -> None:
     text = source_text(source(value))
     assert (text.splitlines() if text else []) == lines
+
+
+# M1 PR 14, R1's handover (evals/results/v2.md): the request's date, which the system
+# prompt names, is a known figure, so the advisor's page stops counting it unmatched.
+
+
+@pytest.mark.parametrize("answer", ["Stand 13.11.2026", "as of 13 November 2026", "2026-11-13"])
+def test_the_requests_date_is_a_known_figure(answer: str) -> None:
+    day = datetime.date(2026, 11, 13)
+    assert (check(answer, [], today=day).figures, check(answer, [], today=day).unmatched) == (1, 0)
+    assert check(answer, []).unmatched == 1  # without it, as before
+    assert check(answer.replace("13", "14"), [], today=day).unmatched == 1
+
+
+@pytest.mark.parametrize("today", ["2026-11-13", datetime.datetime(2026, 11, 13), 20261113])
+def test_the_requests_date_is_a_date(today: object) -> None:
+    with pytest.raises(TypeError, match="date"):
+        check("x", [], today=today)  # type: ignore[arg-type]

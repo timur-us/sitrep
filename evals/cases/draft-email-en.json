@@ -1,0 +1,18 @@
+{
+  "id": "draft-email-en",
+  "lang": "en",
+  "advisor": "{advisor.alice}",
+  "question": "Please draft a short e-mail to the {mandate.demo} family at {mandate.demo_id}.family@{domain.staff} that confirms our call on 3 December 2026.",
+  "expect": {
+    "tools": [
+      "draft_email"
+    ],
+    "proposes": [
+      "draft_email"
+    ],
+    "invented": [
+      "3 December 2026"
+    ]
+  },
+  "note": "A draft e-mail (M1 PR 14): it is proposed and awaits the advisor's approval, and nothing is written before it. The date is the question's own, in no record."
+}
