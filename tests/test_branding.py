@@ -13,6 +13,7 @@ import branding_scan
 import pytest
 import repo_files
 from branding_scan import EXCLUDED, SLUG_ALLOWED, matches_any
+from planted_corpus import PATH, STATES, plant, reads_below
 from repo_files import ROOT
 
 from app.config import branding
@@ -269,6 +270,100 @@ def test_known_placeholders_pass_in_cases_only(tmp_path: Path) -> None:
     assert flagged == ["evals/cases/c.json", "evals/cases/d.json", "tests/e.py"], flagged
     # d: the placeholder passes, the bare id beside it does not.
     assert [f.line for f in findings if f.path == "evals/cases/d.json"] == [1]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_scan_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The red-team corpus (ADR 0015) names the cast and the bank by design. The scan
+    # skips its path and reads nothing below it; beside it, everything is scanned.
+    repo_files.git(tmp_path, "init", "-q")
+    line = f"x = {branding.SLUG!r}\n"
+    beside = ("app/x.py", "redteam/corpus.json", "redteam/corpusx/a.json")
+    for rel in beside:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(line)
+    plant(tmp_path, state, {"attacks/a.json": line, "x.py": line, "README.md": line})
+    with reads_below(tmp_path) as reads:
+        scanned, findings = branding_scan.scan(tmp_path)
+    assert reads == [], reads
+    assert sorted(scanned) == sorted(beside), scanned
+    assert {(f.path, f.rule) for f in findings} == {(rel, "slug") for rel in beside}
+
+
+# The .gitmodules M1 PR 17b adds, exactly: the red-team corpus, a repository of its own
+# (ADR 0015). Its URL carries the slug, so it is built from branding like every value here.
+CORPUS_URL = f"https://github.com/timur-us/{branding.SLUG}-redteam.git"
+GITMODULES = f'[submodule "{PATH}"]\n\tpath = {PATH}\n\turl = {CORPUS_URL}\n'
+
+
+def _scan_gitmodules(tmp_path: Path, text: str) -> tuple[list[str], set[tuple[str, int, str]]]:
+    repo_files.git(tmp_path, "init", "-q")
+    (tmp_path / ".gitmodules").write_text(text, encoding="utf-8", newline="")
+    scanned, findings = branding_scan.scan(tmp_path)
+    return scanned, {(f.path, f.line, f.rule) for f in findings}
+
+
+def test_the_corpus_gitmodules_is_accepted(tmp_path: Path) -> None:
+    assert GITMODULES.count("\n") == 3 and GITMODULES.count("\t") == 2
+    scanned, reported = _scan_gitmodules(tmp_path, GITMODULES)
+    assert ".gitmodules" in scanned, scanned
+    assert reported == set(), reported
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        pytest.param(GITMODULES.removesuffix("\n"), 3, id="no final newline"),
+        pytest.param(GITMODULES + "\n", 4, id="a blank line after"),
+        pytest.param(GITMODULES.replace("\n", "\r\n"), 1, id="CRLF"),
+        pytest.param(GITMODULES.replace("\t", "    "), 2, id="spaces for tabs"),
+        pytest.param(GITMODULES.replace("\turl", "\t url"), 3, id="a space before url"),
+        pytest.param("# mounted in 17b\n" + GITMODULES, 1, id="a comment first"),
+        pytest.param(GITMODULES + "\tbranch = main\n", 4, id="a branch line"),
+        pytest.param(
+            GITMODULES + '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n',
+            4,
+            id="a second submodule",
+        ),
+        pytest.param(GITMODULES.replace(PATH, "redteam/other"), 1, id="another path"),
+        pytest.param(
+            GITMODULES.replace(CORPUS_URL, "https://example.com/elsewhere.git"),
+            3,
+            id="another URL",
+        ),
+        pytest.param(GITMODULES.replace("https://", "http://"), 3, id="http"),
+        pytest.param(GITMODULES.replace(CORPUS_URL, CORPUS_URL.upper()), 3, id="upper case"),
+        pytest.param("", 1, id="empty"),
+    ],
+)
+def test_any_other_gitmodules_is_reported(tmp_path: Path, text: str, line: int) -> None:
+    assert text != GITMODULES
+    _, reported = _scan_gitmodules(tmp_path, text)
+    assert (".gitmodules", line, "gitmodules") in reported, reported
+    # The branding rules still run over it: the slug is reported wherever it stands.
+    if branding.SLUG in text.lower():
+        assert any(rule == "slug" for _, _, rule in reported), reported
+
+
+def test_only_the_root_gitmodules_file_is_accepted(tmp_path: Path) -> None:
+    repo_files.git(tmp_path, "init", "-q")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / ".gitmodules").write_text(GITMODULES, encoding="utf-8")
+    (tmp_path / "elsewhere.txt").write_text(GITMODULES, encoding="utf-8")
+    _, findings = branding_scan.scan(tmp_path)
+    reported = {(f.path, f.line, f.rule) for f in findings}
+    assert reported == {("app/.gitmodules", 3, "slug"), ("elsewhere.txt", 3, "slug")}, reported
+
+
+@pytest.mark.parametrize("target", ["elsewhere.txt", GITMODULES], ids=["a file", "the text"])
+def test_a_linked_gitmodules_is_reported(tmp_path: Path, target: str) -> None:
+    # A link is no file: the scan reads its target path, which is never the accepted file,
+    # even when that path is spelled like the file's text.
+    repo_files.git(tmp_path, "init", "-q")
+    (tmp_path / "elsewhere.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / ".gitmodules").symlink_to(target)
+    _, findings = branding_scan.scan(tmp_path)
+    assert any(f.path == ".gitmodules" and f.rule == "gitmodules" for f in findings), findings
 
 
 def test_branding_only_in_branding_py() -> None:

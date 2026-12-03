@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import pytest_socket
 import repo_files
+from planted_corpus import STATES, plant, reads_below
 from repo_files import ROOT, list_files, read_text
 
 TEST_NET_1 = "192.0.2.1"  # RFC 5737: documentation only, never routed
@@ -133,3 +134,22 @@ def test_opt_out_scan_planted(tmp_path: Path) -> None:
         rel for rel in opt_out_files(tmp_path) if socket_opt_outs(read_text(tmp_path, rel) or "")
     }
     assert flagged == {"tests/sub/test_x.py", "pytest.ini", ".github/workflows/ci.yml"}
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_opt_out_scan_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own: the scan skips its path
+    # and reads nothing below it, and scans everything beside it.
+    repo_files.git(tmp_path, "init", "-q")
+    line = f"pytestmark = {OPT_OUTS[0]!r}\n"
+    beside = ("tests/x.py", "redteam/corpus.toml", "redteam/corpusx/x.py")
+    for rel in beside:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(line)
+    plant(tmp_path, state, {"x.py": line, "checks/conf.toml": line, "setup.cfg": line})
+    with reads_below(tmp_path) as reads:
+        files = opt_out_files(tmp_path)
+        flagged = {rel for rel in files if socket_opt_outs(read_text(tmp_path, rel) or "")}
+    assert reads == [], reads
+    assert sorted(files) == sorted(beside), files
+    assert flagged == set(beside), flagged

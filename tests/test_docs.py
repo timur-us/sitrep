@@ -14,8 +14,10 @@ from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 
+import pytest
 import yaml
-from repo_files import ROOT
+from planted_corpus import PATH, STATES, plant, reads_below
+from repo_files import ROOT, git
 
 from app.config import branding
 from data.synthetic import generate
@@ -249,6 +251,29 @@ def test_word_cap_boundary(tmp_path: Path) -> None:
     assert adr_problems(decisions) == [
         f"0002-title.md: {MAX_WORDS + 1} words, more than one page ({MAX_WORDS})"
     ]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_the_docs_checks_skip_the_corpus(tmp_path: Path, state: str) -> None:
+    # The docs checks read named files and list one directory, docs/decisions/. None of
+    # them is the red-team corpus (ADR 0015), lies in it or holds it, so the corpus's
+    # decoys are never read.
+    named = [value for value in globals().values() if isinstance(value, Path) and value != ROOT]
+    assert DECISIONS in named and README in named, named
+    corpus = ROOT / PATH
+    for path in named:
+        assert path != corpus and corpus not in path.parents, path
+        assert path not in corpus.parents, path
+    git(tmp_path, "init", "-q")
+    decisions = tmp_path / "docs" / "decisions"
+    decisions.mkdir(parents=True)
+    for number in range(1, MIN_ADRS + 1):
+        _write(decisions, number, _adr(number))
+    plant(tmp_path, state, {"docs/decisions/0007-x.md": "# no ADR\n", "0001-x.md": "x\n"})
+    with reads_below(tmp_path) as reads:
+        problems = adr_problems(decisions)
+    assert reads == [], reads
+    assert problems == [], problems
 
 
 def test_planted_adr_heading_inside_a_fence_is_ignored(tmp_path: Path) -> None:

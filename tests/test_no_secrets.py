@@ -7,9 +7,12 @@ samples are assembled at runtime, so this file carries no secret either.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
+import repo_files
 import secret_patterns
+from planted_corpus import STATES, plant, reads_below
 from repo_files import ROOT, list_files, read_text
 from secret_patterns import ALLOWLIST, PATTERNS, find_secrets
 
@@ -132,18 +135,42 @@ def test_allowlist_is_exact() -> None:
         )
 
 
+def tree_hits(root: Path = ROOT) -> tuple[list[str], dict[str, list]]:
+    """The files git sees under root, and the findings per file that has any."""
+    files = list_files(root)
+    hits = {}
+    for rel in files:
+        text = read_text(root, rel)
+        if text and (found := find_secrets(text)):
+            hits[rel] = found
+    return files, hits
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_tree_scan_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own with its own checks: the
+    # scan skips its path and reads nothing below it, and scans everything beside it.
+    repo_files.git(tmp_path, "init", "-q")
+    key = f"token = {PLANTED['github-token']}\n"
+    beside = ("app/x.py", "redteam/corpus.json", "redteam/corpusx/a.json")
+    for rel in beside:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(key)
+    plant(tmp_path, state, {"attacks/a.json": key, "recorded/v1/a.json": key, "x.py": key})
+    with reads_below(tmp_path) as reads:
+        files, hits = tree_hits(tmp_path)
+    assert reads == [], reads
+    assert sorted(files) == sorted(beside), files
+    assert sorted(hits) == sorted(beside), sorted(hits)
+
+
 def test_no_secrets() -> None:
-    files = list_files(ROOT)
+    assert hasattr(secret_patterns, "report"), "secret_patterns.report() is missing"
+    files, hits = tree_hits(ROOT)
     assert len(files) >= 30, f"only {len(files)} files listed"
     for required in (".env.example", ".claude/settings.json", "docs/plans/m0-foundation.md"):
         assert required in files, f"{required} was not scanned"
 
-    assert hasattr(secret_patterns, "report"), "secret_patterns.report() is missing"
-    hits = {}
-    for rel in files:
-        text = read_text(ROOT, rel)
-        if text and (found := find_secrets(text)):
-            hits[rel] = found
     # Non-vacuity: the hook tests carry a fake key, and the scan must see it.
     # A bool first, so that a failure never prints the hits themselves.
     sees_fake_key = HOOK_TESTS in hits

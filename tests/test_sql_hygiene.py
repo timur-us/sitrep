@@ -39,9 +39,11 @@ from __future__ import annotations
 
 import ast
 import re
+from pathlib import Path
 
 import pytest
-from repo_files import ROOT
+from planted_corpus import STATES, plant, reads_below
+from repo_files import ROOT, git
 
 from app.db import queries
 
@@ -316,10 +318,10 @@ def check(sources: dict[str, str]) -> tuple[int, list[str]]:
     return total, problems
 
 
-def app_sources() -> dict[str, str]:
+def app_sources(root: Path = ROOT) -> dict[str, str]:
     return {
-        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(APP.rglob("*.py"))
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((root / "app").rglob("*.py"))
     }
 
 
@@ -467,6 +469,26 @@ PLANTED = [
     (QUERIES, "X = 'SELECT ' + Y\n", "not a NAME = 'literal' statement"),
     (QUERIES, "def build(): return 'x'\n", "not a NAME = 'literal' statement"),
 ]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_the_scan_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The scan reads app/ only, and the red-team corpus (ADR 0015) is not in it: a file
+    # there that breaks a rule is never read.
+    bad = "conn.execute(f'SELECT {x}')\n"
+    git(tmp_path, "init", "-q")
+    (tmp_path / "app" / "db").mkdir(parents=True)
+    (tmp_path / QUERIES).write_text(CLEAN_QUERIES)
+    (tmp_path / "app" / "db" / "ok.py").write_text("conn.execute('SELECT 1')\n")
+    plant(tmp_path, state, {"app/db/x.py": bad, "x.py": bad})
+    with reads_below(tmp_path) as reads:
+        sources = app_sources(tmp_path)
+    assert reads == [], reads
+    assert sorted(sources) == ["app/db/ok.py", QUERIES], sorted(sources)
+    assert check(sources)[1] == []
+    # Non-vacuity: the same file under app/ is reported.
+    problems = check(sources | {"app/db/x.py": bad})[1]
+    assert any(".execute() takes JoinedStr" in problem for problem in problems), problems
 
 
 @pytest.mark.parametrize(("rel", "source", "needle"), PLANTED)

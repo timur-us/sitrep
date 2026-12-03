@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import secret_history
+from planted_corpus import PATH
 from repo_files import ROOT, git
 from secret_patterns import ALLOWLIST, PATTERNS, find_secrets, fingerprint
 
@@ -197,6 +198,47 @@ def test_a_key_in_a_path_is_reported_without_the_path(repo: Path) -> None:
         f"{sha[:12]}:<path>:1: anthropic-key",
     ], lines
     assert OTHER_KEY not in "\n".join(lines)
+
+
+def test_corpus_files_in_a_commit_are_not_read(repo: Path) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own with its own checks: its
+    # path is skipped, and everything beside it is read.
+    line = f"{OTHER_KEY}\n"
+    sha = _commit(
+        repo,
+        "plant",
+        {
+            "app/x.py": line,
+            f"{PATH}/attacks/a.json": line,
+            f"{PATH}/recorded/v1/a.json": line,
+            "redteam/corpusx/a.json": line,
+        },
+    )
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [
+        f"{sha[:12]}:app/x.py:1: github-token",
+        f"{sha[:12]}:redteam/corpusx/a.json:1: github-token",
+    ], lines
+
+
+@pytest.mark.parametrize("setting", ["diff", "log", "short"])
+def test_a_mounted_corpus_is_not_read(repo: Path, setting: str) -> None:
+    # Mounted as a submodule, the corpus is a gitlink in the commit. A developer's
+    # diff.submodule setting would make git show print the corpus's own commits or its
+    # lines inside the patch; the scan reads neither.
+    corpus = repo / PATH
+    corpus.mkdir(parents=True)
+    git(corpus, "init", "-q", "-b", "main")
+    _commit(corpus, "corpus", {"attacks/a.json": f"{OTHER_KEY}\n"})
+    gitmodules = f'[submodule "{PATH}"]\n\tpath = {PATH}\n\turl = ../corpus.git\n'
+    git(repo, "config", "diff.submodule", setting)
+    sha = _commit(repo, "mount", {".gitmodules": gitmodules, "app/x.py": f"{FAKE_KEY}\n"})
+    tree = git(repo, "ls-tree", "HEAD", "--", PATH).decode()
+    assert tree.startswith("160000 commit "), f"not a gitlink: {tree!r}"
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [f"{sha[:12]}:app/x.py:1: anthropic-key"], lines
 
 
 def test_merge_base_is_the_start(repo: Path) -> None:

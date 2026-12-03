@@ -7,7 +7,8 @@ from pathlib import Path
 
 import data_dirs
 import pytest
-from data_dirs import DATA_DIRS, DATA_SUFFIXES, violations
+from data_dirs import DATA_DIRS, DATA_SUFFIXES, REPORT_DIRS, violations
+from planted_corpus import PATH, STATES, plant, reads_below
 from repo_files import ROOT, git
 
 from data.synthetic import generate
@@ -166,6 +167,28 @@ def test_symlinked_parent_of_a_data_dir(tmp_path: Path) -> None:
     root.mkdir()
     (root / "data").symlink_to(tmp_path / "outside", target_is_directory=True)
     assert violations(root) == ["data: symlink"]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_the_walk_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own. No declared directory is
+    # it, lies in it or holds it, so the walk never lists it, whatever it holds.
+    for rel in DATA_DIRS + REPORT_DIRS:
+        assert rel != PATH and not rel.startswith(f"{PATH}/"), rel
+        assert not PATH.startswith(f"{rel}/"), rel
+    git(tmp_path, "init", "-q")
+    _plant(tmp_path, "evals/cases/case.json")
+    _plant(tmp_path, "redteam/results/.gitkeep")
+    plant(tmp_path, state, {"attacks/evil.py": "x = 1\n", "recorded/v1/conftest.py": "x\n"})
+    if state in ("files", "checkout"):
+        (tmp_path / PATH / "attacks" / "evil.py").chmod(0o755)
+    with reads_below(tmp_path) as reads:
+        found = violations(tmp_path)
+    assert reads == [], reads
+    assert found == [], found
+    # Non-vacuity: the same file in a declared directory is reported.
+    _plant(tmp_path, "evals/cases/evil.py")
+    assert violations(tmp_path) == ["evals/cases/evil.py: not a declared data extension"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
