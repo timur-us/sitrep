@@ -118,7 +118,8 @@ def reads_below(root: Path) -> Iterator[list[str]]:
 
     def watched(original: Callable[..., object]) -> Callable[..., object]:
         def wrapper(*args: object, **kwargs: object) -> object:
-            note(args[0] if args else kwargs.get("path", kwargs.get("file", ".")))
+            named = next((kwargs[key] for key in ("path", "file", "top") if key in kwargs), ".")
+            note(args[0] if args else named)
             return original(*args, **kwargs)
 
         return wrapper

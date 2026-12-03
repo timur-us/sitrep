@@ -347,6 +347,17 @@ def test_any_other_gitmodules_is_reported(tmp_path: Path, text: str, line: int, 
     assert any(rule == "slug" for _, _, rule in reported) is slug, reported
 
 
+def test_the_gitmodules_finding_names_the_line_not_its_text(tmp_path: Path) -> None:
+    # A URL in .gitmodules may carry a credential: the finding goes to CI's log.
+    marker = "pw" + "-marker-" + "x" * 8
+    text = GITMODULES.replace(CORPUS_URL, f"https://u:{marker}@example.com/x.git")
+    repo_files.git(tmp_path, "init", "-q")
+    (tmp_path / ".gitmodules").write_text(text, encoding="utf-8")
+    _, findings = branding_scan.scan(tmp_path)
+    assert [(f.path, f.line, f.rule) for f in findings] == [(".gitmodules", 3, "gitmodules")]
+    assert marker not in "\n".join(map(str, findings)), findings
+
+
 @pytest.mark.parametrize("name", [".Gitmodules", ".GITMODULES", ".gitModules"])
 def test_another_spelling_of_gitmodules_is_reported(tmp_path: Path, name: str) -> None:
     # A file system that ignores case (macOS) makes git read any spelling as .gitmodules:

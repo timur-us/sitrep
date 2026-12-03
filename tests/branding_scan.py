@@ -122,7 +122,8 @@ GITMODULES_RULE = "gitmodules"
 
 
 def gitmodules_finding(root: Path, text: str) -> Finding | None:
-    """None for the accepted .gitmodules, else one finding at its first line that differs."""
+    """None for the accepted .gitmodules, else one finding at its first line that differs.
+    The finding names the line, not its text: a URL there may carry a credential."""
     if (root / GITMODULES).is_symlink():
         return Finding(GITMODULES, 0, GITMODULES_RULE, "a link, not a file")
     if text == GITMODULES_TEXT:
@@ -131,8 +132,7 @@ def gitmodules_finding(root: Path, text: str) -> Finding | None:
     wanted = GITMODULES_TEXT.splitlines(keepends=True)
     pairs = zip(found, wanted, strict=False)
     index = next((i for i, (a, b) in enumerate(pairs) if a != b), min(len(found), len(wanted)))
-    line = found[index] if index < len(found) else ""
-    return Finding(GITMODULES, index + 1, GITMODULES_RULE, line)
+    return Finding(GITMODULES, index + 1, GITMODULES_RULE, "not the reviewed entry")
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:

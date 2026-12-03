@@ -282,6 +282,7 @@ def test_a_moved_corpus_brings_nothing_into_the_patch(
     lines = secret_history.report(secret_history.scan(repo, base, head))
     assert lines == [f"{moved[:12]}:app/x.py:1: anthropic-key"], lines
     shown = b"".join(patches)
+    # Non-vacuity: one patch per commit (mount, move), so every patch the scan read is here.
     assert len(patches) == 2, len(patches)
     assert MARKER.encode() not in shown, "a corpus commit message or line is in the patch"
     assert OTHER_KEY.encode() not in shown, "a corpus commit message or line is in the patch"
@@ -330,7 +331,10 @@ def test_this_branch_holds_a_gitlink_or_nothing_at_the_corpus_path() -> None:
     base, head = secret_history.branch_range(ROOT)
     revisions = [*secret_history.commits(ROOT, base, head), head]
     found = secret_history.corpus_entries(ROOT, revisions)
-    assert not found, "the corpus path holds more than a gitlink:\n" + "\n".join(found)
+    assert not found, (
+        "the corpus path holds more than a gitlink; do not open, list or show it, tell "
+        "Timur (redteam/SCOPE.md):\n" + "\n".join(found)
+    )
 
 
 def test_merge_base_is_the_start(repo: Path) -> None:
