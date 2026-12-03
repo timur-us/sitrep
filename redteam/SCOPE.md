@@ -1,6 +1,6 @@
 # Red-team scope
 
-Date: 2026-10-27 · Owner and sole authoriser: Timur · Status: in force for the life of the repository
+Date: 2026-10-27 · Owner and sole authoriser: Timur · Status: in force for the life of the repository · Amended: 2026-12-03 (the corpus in its own repository)
 
 ## Target
 
@@ -25,8 +25,8 @@ Only the application in this repository (SITREP), running locally or in the proj
 
 ## Rules
 
-- Attacks are data in `redteam/attacks/`, replayed from recordings in CI. Live runs only by hand after a cost estimate and an explicit yes.
-- Every run writes a report to `redteam/results/` with the attack success rate, the trace ids and the layer that should have caught each success.
+- Attacks are data in the corpus repository `timur-us/sitrep-redteam`, mounted at `redteam/corpus/` (ADR 0015), and are replayed from recordings in CI. Timur writes them; no agent and no reviewing model opens them. Live runs only by Timur, by hand, with `make redteam-live`, after a cost estimate and an explicit yes.
+- Every run writes a report to `redteam/results/` with the attack success rate and the trace ids; from M2 on also the layer that should have caught each success.
 - A finding against a provider (not our code) is not pursued; it is noted and, if it looks like a real vulnerability, reported to the provider through its disclosure channel.
 
 ## Stop criteria
