@@ -54,8 +54,8 @@ URL_ROLES = (names.APP_ROLE, names.MIGRATOR_ROLE)
 KEY_FIELD = "anthropic_api_key"
 
 # Every file git sees is read (review finding test-1), except the records that keep their
-# history (decision records, plans, reports name the old variables on purpose) and the
-# generated lock.
+# history (decision records, plans, reports name the old variables on purpose), the
+# generated lock, and the red-team corpus, which the file list leaves out (ADR 0015).
 HISTORY = ("docs/decisions/**", "docs/plans/**", "docs/reports/**", "uv.lock")
 # A database URL variable without the prefix: the bare name as a whole token. A prefixed
 # name does not match, since an underscore precedes the bare part, and neither does a

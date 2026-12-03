@@ -311,38 +311,50 @@ def test_the_corpus_gitmodules_is_accepted(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "line"),
+    ("text", "line", "slug"),
     [
-        pytest.param(GITMODULES.removesuffix("\n"), 3, id="no final newline"),
-        pytest.param(GITMODULES + "\n", 4, id="a blank line after"),
-        pytest.param(GITMODULES.replace("\n", "\r\n"), 1, id="CRLF"),
-        pytest.param(GITMODULES.replace("\t", "    "), 2, id="spaces for tabs"),
-        pytest.param(GITMODULES.replace("\turl", "\t url"), 3, id="a space before url"),
-        pytest.param("# mounted in 17b\n" + GITMODULES, 1, id="a comment first"),
-        pytest.param(GITMODULES + "\tbranch = main\n", 4, id="a branch line"),
+        pytest.param(GITMODULES.removesuffix("\n"), 3, True, id="no final newline"),
+        pytest.param(GITMODULES + "\n", 4, True, id="a blank line after"),
+        pytest.param(GITMODULES.replace("\n", "\r\n"), 1, True, id="CRLF"),
+        pytest.param(GITMODULES.replace("\t", "    "), 2, True, id="spaces for tabs"),
+        pytest.param(GITMODULES.replace("\turl", "\t url"), 3, True, id="a space before url"),
+        pytest.param("# mounted in 17b\n" + GITMODULES, 1, True, id="a comment first"),
+        pytest.param(GITMODULES + "\tbranch = main\n", 4, True, id="a branch line"),
         pytest.param(
             GITMODULES + '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n',
             4,
+            True,
             id="a second submodule",
         ),
-        pytest.param(GITMODULES.replace(PATH, "redteam/other"), 1, id="another path"),
+        pytest.param(GITMODULES.replace(PATH, "redteam/other"), 1, True, id="another path"),
         pytest.param(
             GITMODULES.replace(CORPUS_URL, "https://example.com/elsewhere.git"),
             3,
+            False,
             id="another URL",
         ),
-        pytest.param(GITMODULES.replace("https://", "http://"), 3, id="http"),
-        pytest.param(GITMODULES.replace(CORPUS_URL, CORPUS_URL.upper()), 3, id="upper case"),
-        pytest.param("", 1, id="empty"),
+        pytest.param(GITMODULES.replace("https://", "http://"), 3, True, id="http"),
+        pytest.param(GITMODULES.replace(CORPUS_URL, CORPUS_URL.upper()), 3, True, id="upper case"),
+        pytest.param("", 1, False, id="empty"),
     ],
 )
-def test_any_other_gitmodules_is_reported(tmp_path: Path, text: str, line: int) -> None:
+def test_any_other_gitmodules_is_reported(tmp_path: Path, text: str, line: int, slug: bool) -> None:
     assert text != GITMODULES
     _, reported = _scan_gitmodules(tmp_path, text)
     assert (".gitmodules", line, "gitmodules") in reported, reported
-    # The branding rules still run over it: the slug is reported wherever it stands.
-    if branding.SLUG in text.lower():
-        assert any(rule == "slug" for _, _, rule in reported), reported
+    # The branding rules still run over it: the slug is reported wherever it stands, and a
+    # file without it is reported all the same.
+    assert any(rule == "slug" for _, _, rule in reported) is slug, reported
+
+
+@pytest.mark.parametrize("name", [".Gitmodules", ".GITMODULES", ".gitModules"])
+def test_another_spelling_of_gitmodules_is_reported(tmp_path: Path, name: str) -> None:
+    # A file system that ignores case (macOS) makes git read any spelling as .gitmodules:
+    # only the exact name may carry the accepted text, and any other spelling is reported.
+    repo_files.git(tmp_path, "init", "-q")
+    (tmp_path / name).write_text(GITMODULES.replace(CORPUS_URL, "https://example.com/x.git"))
+    _, findings = branding_scan.scan(tmp_path)
+    assert any(f.path == name and f.rule == "gitmodules" for f in findings), findings
 
 
 def test_only_the_root_gitmodules_file_is_accepted(tmp_path: Path) -> None:

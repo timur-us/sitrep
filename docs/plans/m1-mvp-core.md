@@ -1,6 +1,6 @@
 # M1 — MVP core, local: plan
 
-Date: 2026-11-08 · Status: accepted by Timur with his answers to four questions and Fable's three additions (merging, the ADR design reads, the cache fallback; folded in below) · Owner: Timur · Amended: 2026-11-10 (the red team before the approval path), 2026-11-11 (PR 8: no GIN index, no report date; PR 12: the API contract's details; trust in citations, built in PR 12b), 2026-11-13 (PR 13: control characters, the closed world's additions; prompt v2 in PR 16; no CI model cache), 2026-11-27 (the red-team corpus in its own repository; PR 17 becomes 17a-1, 17a-2 and 17b) · Milestone: M1, days 4–9 of `docs/brief.md`, re-baselined (question 4)
+Date: 2026-11-08 · Status: accepted by Timur with his answers to four questions and Fable's three additions (merging, the ADR design reads, the cache fallback; folded in below) · Owner: Timur · Amended: 2026-11-10 (the red team before the approval path), 2026-11-11 (PR 8: no GIN index, no report date; PR 12: the API contract's details; trust in citations, built in PR 12b), 2026-11-13 (PR 13: control characters, the closed world's additions; prompt v2 in PR 16; no CI model cache), 2026-11-27 (the red-team corpus in its own repository; PR 17 becomes 17a-1, 17a-2 and 17b), 2026-12-03 (before 17b: the scans skip the corpus path, and the corpus `.gitmodules`) · Milestone: M1, days 4–9 of `docs/brief.md`, re-baselined (question 4)
 
 ## Context
 
@@ -381,6 +381,17 @@ The rate is reported, not gated; M2 adds the bar. Invalid samples do not fail th
 4. Optionally, as a separate later step: run `make redteam` in his own checkout after the pilot recording.
 5. Commit the recordings in the corpus repository, then move the gitlink.
 6. Raise `min_cases` and write `redteam/results/m1.md` from the printed table.
+
+#### Before 17b: the scans and the corpus path (Timur, 2026-12-03)
+
+The leak probe's throwaway branch failed one offline test: the branding scan flagged the corpus URL in `.gitmodules`, which carries the slug. A small PR before 17b (`m1/17b-prep`, #52, sensitive, built in this clone without a worktree) does three things:
+- **The branding scan** accepts exactly the three-line `.gitmodules` that `git submodule add` writes for `redteam/corpus`. Any other `.gitmodules` is reported, and so is any other spelling of the name.
+- **Every repository-wide scan in `tests/`** skips `redteam/corpus/` by its path and reads nothing below it, whatever the directory holds. Each scan is planted-tested over a temporary tree.
+- **What the scans skip is checked instead** (added in review): every commit of the branch, and HEAD, holds nothing at that path but a gitlink. `git ls-tree` reads the path's own entry only, so a plain folder there is reported by commit and mode, never read.
+
+Open for Timur:
+- **The ruff exclusion** (`extend-exclude` and `force-exclude` in `pyproject.toml`, a gate path), before or with 17b.
+- **Where the decision is recorded.** ADR 0015 is at its 600-word cap: a line there, or a new ADR.
 
 #### Proposals for Timur: guardrail files that contradict the separation (rule 11)
 

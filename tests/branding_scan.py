@@ -111,7 +111,7 @@ class Finding:
 # repository of its own (ADR 0015). Its URL names the slug, so it is built from branding.
 # Accepted only as this exact text, in a regular file at the root; any other .gitmodules
 # is reported under GITMODULES_RULE at its first line that differs, and the rules run over
-# it as over any file.
+# it as over any file. A root file spelled .gitmodules in another case is reported too.
 GITMODULES = ".gitmodules"
 GITMODULES_TEXT = (
     f'[submodule "{CORPUS}"]\n'
@@ -206,6 +206,9 @@ def scan(root: Path = ROOT) -> tuple[list[str], list[Finding]]:
             if finding is None:
                 continue  # exactly the corpus's entry
             findings.append(finding)
+        elif rel.casefold() == GITMODULES:
+            # Where case is ignored (macOS), git reads this file as .gitmodules.
+            findings.append(Finding(rel, 0, GITMODULES_RULE, "not spelled .gitmodules"))
         slug_allowed = matches_any(rel, SLUG_ALLOWED)
         placeholders = matches_any(rel, PLACEHOLDER_DIRS)
         for number, line in enumerate(text.splitlines(), start=1):

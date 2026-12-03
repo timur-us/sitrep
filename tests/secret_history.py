@@ -11,9 +11,12 @@ lines, to each new path and to the commit message. On main (a push run) the rang
 empty by design: the pull request's run read those commits.
 
 The red-team corpus at redteam/corpus/ (ADR 0015) is never read: its path is left out of
-every patch, and a submodule shows as its commit id only (`--submodule=short`), whatever
-diff.submodule says, so a gitlink's move never brings the corpus's own lines or commit
-messages into the patch. The corpus repository has its own checks.
+every patch, and any submodule shows as its commit id only (`--submodule=short`),
+whatever diff.submodule says, so a gitlink that is added or moved brings neither the
+corpus's lines nor its commit messages into the patch. The corpus repository has its own
+checks. What this repository may hold at that path is checked instead: in every commit of
+the range, and at HEAD, nothing or a gitlink (corpus_entries), so a plain folder there,
+which the scans would skip, is reported, never read.
 
 A finding is "<commit>:<path>:<line>: <pattern>", with `<message>` for a commit message
 and `<path>` for a path that itself matches a pattern (line 0 is the path). It never
@@ -65,6 +68,26 @@ def branch_range(root: Path) -> tuple[str, str]:
 def commits(root: Path, base: str, head: str) -> list[str]:
     out = git(root, "rev-list", "--reverse", f"{base}..{head}")
     return out.decode().split()
+
+
+GITLINK = "160000"
+
+
+def corpus_entries(root: Path, revisions: list[str]) -> list[str]:
+    """ "<commit>:<path>: mode <mode>, not a gitlink" for each revision whose tree holds
+    anything but a gitlink at the corpus path.
+
+    `git ls-tree <rev> -- <path>`, without -r and without a trailing slash, prints that
+    path's own entry (mode, type, id) and nothing below it. Neither the id nor any name
+    below the path is shown."""
+    found = []
+    for revision in revisions:
+        out = git(root, "ls-tree", "-z", revision, "--", CORPUS).decode()
+        for entry in filter(None, out.split("\0")):
+            mode = entry.split(" ", 1)[0]
+            if mode != GITLINK:
+                found.append(f"{revision[:12]}:{CORPUS}: mode {mode}, not a gitlink")
+    return found
 
 
 def added_lines(root: Path, commit: str) -> Iterator[tuple[str, int, str]]:

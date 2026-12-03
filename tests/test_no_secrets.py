@@ -1,7 +1,9 @@
 """No secret anywhere in the repository (definition of done, every PR).
 
-Every file git sees is scanned, prose and .claude/ included. The planted
-samples are assembled at runtime, so this file carries no secret either.
+Every file git sees is scanned, prose and .claude/ included, except the red-team corpus
+at redteam/corpus/: a repository of its own with its own checks, which this scan never
+reads (tests/repo_files.py; ADR 0015). The planted samples are assembled at runtime, so
+this file carries no secret either.
 """
 
 from __future__ import annotations
