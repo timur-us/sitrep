@@ -13,3 +13,4 @@ description: Review a pull request with the reviewers the risk level requires, c
 4. Fix confirmed findings in the same PR, or explain why not. Re-run the affected reviewer once.
 5. Write the report into the PR description under "## Review": class, reviewers, findings (confirmed / rejected), fixes, what remains open.
 6. For a sensitive PR: stop here and ask Timur to get Fable's security review. Only then ask for the merge. Never merge without the explicit yes.
+7. The red-team corpus: no model reviews corpus content, Fable included. The corpus is reviewed by Timur and by the corpus checks in CI only. For a diff that moves the corpus gitlink, the reviewers see the commit id only, and nobody fetches the corpus.

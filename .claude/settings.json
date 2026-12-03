@@ -2,6 +2,7 @@
   "permissions": {
     "disableBypassPermissionsMode": "disable",
     "disableAutoMode": "disable",
+    "blockReadsOutsideWorkingDirectories": true,
     "ask": [
       "Bash(gh api *)",
       "Bash(gh pr merge *)",
@@ -19,7 +20,11 @@
       "Edit(evals/gate.toml)",
       "Edit(redteam/gate.toml)",
       "Edit(.github/**)",
-      "Edit(tests/ci/**)"
+      "Edit(tests/ci/**)",
+      "Bash(git clone*)",
+      "Bash(gh repo clone*)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)"
     ],
     "deny": [
       "Bash(az deployment group create *)",
@@ -56,7 +61,18 @@
       "Edit(evals/recorded/**)",
       "Edit(redteam/recorded/**)",
       "Edit(.claude/settings*.json)",
-      "Edit(.claude/hooks/**)"
+      "Edit(.claude/hooks/**)",
+      "Read(/redteam/corpus/**)",
+      "Edit(**/redteam/corpus/**)",
+      "Bash(*redteam/corpus*)",
+      "Bash(git submodule *)",
+      "Bash(git * submodule *)",
+      "Bash(*recurse-submodules*)",
+      "Bash(*submodule.*)",
+      "Bash(*sitrep-redteam*)",
+      "Bash(gh search *)",
+      "Bash(make redteam-live*)",
+      "Bash(*RT_CASE=*)"
     ]
   },
   "switchModelsOnFlag": false,
