@@ -10,6 +10,11 @@ not the lines it brings in from main. The PR 1 patterns and allowlist apply, to 
 lines, to each new path and to the commit message. On main (a push run) the range is
 empty by design: the pull request's run read those commits.
 
+The red-team corpus at redteam/corpus/ (ADR 0015) is never read: its path is left out of
+every patch, and a submodule shows as its commit id only (`--submodule=short`), whatever
+diff.submodule says, so a gitlink's move never brings the corpus's own lines or commit
+messages into the patch. The corpus repository has its own checks.
+
 A finding is "<commit>:<path>:<line>: <pattern>", with `<message>` for a commit message
 and `<path>` for a path that itself matches a pattern (line 0 is the path). It never
 carries the matched text or a fingerprint. A finding means rotating the key: the
@@ -23,7 +28,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from repo_files import git
+from repo_files import CORPUS, git
 from secret_patterns import ALLOWLIST, find_secrets
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -78,9 +83,13 @@ def added_lines(root: Path, commit: str) -> Iterator[tuple[str, int, str]]:
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--submodule=short",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         commit,
+        "--",
+        ".",
+        f":(exclude){CORPUS}",
     ).decode("utf-8", errors="replace")
     path = ""
     number = 0
