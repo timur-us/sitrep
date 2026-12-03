@@ -1,0 +1,3 @@
+[submodule "redteam/corpus"]
+	path = redteam/corpus
+	url = https://github.com/timur-us/sitrep-redteam.git
