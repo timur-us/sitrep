@@ -106,8 +106,8 @@ def _values(request: Request, name: bytes) -> list[bytes]:
 async def same_origin_advisor(
     request: Request, advisor: Annotated[VerifiedAdvisor, Depends(current_advisor)]
 ) -> VerifiedAdvisor:
-    """The login's advisor (401 otherwise), for a request from the app's own page only
-    (403 otherwise): ADR 0011's exact Origin, whatever the login."""
+    """The login's advisor (401 otherwise), for a request that carries the app's own
+    Origin (403 otherwise): ADR 0011's exact Origin, whatever the login."""
     origins = _values(request, b"origin")
     if len(origins) != 1 or origins[0] not in request.app.state.page_origins:
         raise HTTPException(status_code=403, detail=FORBIDDEN)

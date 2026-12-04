@@ -141,7 +141,12 @@ class Api:
         self._fulfil(route, "list", self.listed)
 
     def _redeem(self, route: Route) -> None:
+        # In redeem_statuses, 0 fails that one redeem at the network.
         status = self.redeem_statuses.pop(0) if self.redeem_statuses else None
+        if status == 0:
+            self.sent.append(("redeem", route.request.url, {}, route.request.post_data))
+            route.abort()
+            return
         self._fulfil(route, "redeem", self.redeemed, status)
 
     def names(self) -> list[str]:
@@ -283,11 +288,13 @@ def test_the_panel_shows_the_stored_arguments_not_the_answers(
     assert CANARY not in text(page.locator("#proposals"))
 
 
+@pytest.mark.parametrize("late", [200, 503])
 def test_a_late_list_for_an_earlier_question_changes_nothing(
-    context: BrowserContext, app_url: str
+    context: BrowserContext, app_url: str, late: int
 ) -> None:
-    # Review finding T2: the first question's list arrives after the second question was
-    # asked; the panel belongs to the second answer, which proposed nothing.
+    # Review findings T2 and T19: the first question's list, or its failure, arrives after
+    # the second question was asked; the panel belongs to the second answer, which proposed
+    # nothing.
     api = Api(context, app_url)
     api.hold_list = True
     page = context.new_page()
@@ -301,10 +308,9 @@ def test_a_late_list_for_an_earlier_question_changes_nothing(
     page.fill("#question", "Something else?")
     page.click("#ask button[type=submit]")
     expect(page.locator("#answer")).to_have_text("the second answer")
+    body = [stored(proposal())] if late == 200 else {"detail": "database unavailable"}
     with page.expect_event("requestfinished"):
-        api.held[0].fulfill(
-            status=200, content_type="application/json", body=json.dumps([stored(proposal())])
-        )
+        api.held[0].fulfill(status=late, content_type="application/json", body=json.dumps(body))
     settle(page)
     assert page.locator("#proposals").is_hidden()
     assert page.locator("#proposal-list li").count() == 0
@@ -327,7 +333,11 @@ def test_only_the_pending_ones_of_two_are_listed(context: BrowserContext, app_ur
     ask(page, app_url)
     item = listed_items(page, 1).nth(0)
     assert text(item.locator(".subject .value")) == "second"
-    assert text(page.locator("#proposals-status")) == ""
+    # The missing one is named as missing (review finding S9 of #54).
+    assert text(page.locator("#proposals-status")) == (
+        "1 of 2 proposals of this answer are listed: the others expired, were used"
+        " already, or are not among the 50 most recent."
+    )
 
 
 def test_a_proposal_no_longer_pending_is_not_listed(context: BrowserContext, app_url: str) -> None:
@@ -540,9 +550,28 @@ def test_spaces_a_reader_cannot_count_are_markers(context: BrowserContext, app_u
     )
 
 
+def test_a_stack_of_combining_marks_is_marked_past_the_second(
+    context: BrowserContext, app_url: str
+) -> None:
+    # Review finding X14: clipped to its field, a stack would read as one accent, so each
+    # mark past the second on one letter is a marker; an ordinary accent is not.
+    api = Api(context, app_url)
+    stacked = "a" + chr(0x0346) * 5
+    accent = "e" + chr(0x0301)
+    marked = proposal(subject=f"{stacked} {accent}")
+    api.answer = answer(proposals=[marked])
+    api.listed = [stored(marked)]
+    page = context.new_page()
+    ask(page, app_url)
+    item = listed_items(page, 1).nth(0)
+    assert text(item.locator(".subject .value")) == (
+        "a" + chr(0x0346) * 2 + "[U+0346]" * 3 + f" {accent}"
+    )
+
+
 def test_each_value_is_framed_and_clipped(context: BrowserContext, app_url: str) -> None:
-    # Review findings X1 and X2: every value sits in a frame of its own, clipped to its
-    # field, and a body scrolls in its own box, so the summary and Approve stay below it.
+    # Review findings X1, X2 and X13: every value sits in a frame of its own, clipped to its
+    # field; a body is never a scroll box, which could hide its end.
     Api(context, app_url)
     page = context.new_page()
     ask(page, app_url)
@@ -550,12 +579,45 @@ def test_each_value_is_framed_and_clipped(context: BrowserContext, app_url: str)
     style = """(el) => { const s = getComputedStyle(el); return [s.borderTopStyle,
       s.overflowY, s.maxHeight]; }"""
     assert item.locator(".subject .value").evaluate(style)[0] == "solid"
-    assert item.locator(".body .value").evaluate(style)[1:] == ["auto", "192px"]
+    assert item.locator(".body .value").evaluate(style)[1:] == ["visible", "none"]
     for selector in (".subject", ".body", ".to .recipient", ".summary"):
         assert (
             item.locator(selector).first.evaluate("(el) => getComputedStyle(el).overflow")
             == "hidden"
         ), selector
+    # The answer and the sources are clipped too (finding X15).
+    for selector in ("#answer", "#citations li"):
+        assert page.locator(selector).first.evaluate("(el) => getComputedStyle(el).overflow") == (
+            "hidden"
+        ), selector
+
+
+def test_a_long_body_is_shown_whole_and_a_long_address_wraps(
+    context: BrowserContext, app_url: str
+) -> None:
+    # Review findings T17 and X13, as behaviour: a body of 200 lines is shown whole, its
+    # last line inside its own field and above the summary and Approve; an address of 240
+    # characters with no break wraps, and the clipping hides none of it.
+    api = Api(context, app_url)
+    address = "a" * 230 + f"@{STAFF}"
+    long = proposal(to=[address], body="\n".join(f"line {n}" for n in range(200)))
+    api.answer = answer(proposals=[long])
+    api.listed = [stored(long)]
+    page = context.new_page()
+    ask(page, app_url)
+    item = listed_items(page, 1).nth(0)
+    for selector in (".body", ".body .value"):
+        assert item.locator(selector).evaluate("(el) => el.scrollHeight <= el.clientHeight + 1"), (
+            f"{selector} hides part of the body"
+        )
+    box, button = item.locator(".body").bounding_box(), item.locator("button").bounding_box()
+    assert box and button and box["height"] > 150 * 16, box  # 200 lines, not a few
+    assert button["y"] > box["y"] + box["height"], (box, button)
+    for recipient in item.locator(".recipient").all():
+        assert recipient.evaluate(
+            "(el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1"
+        ), "a recipient is clipped"
+    assert item.locator(".to .recipient").all_text_contents() == [address]
 
 
 # --- approve ------------------------------------------------------------------------
@@ -661,13 +723,14 @@ def test_a_failed_approve_can_be_tried_again(context: BrowserContext, app_url: s
     assert api.names() == ["ask", "list", "approve"]
 
 
+@pytest.mark.parametrize("failed", [503, 0], ids=["503", "no answer"])
 def test_a_refusal_after_a_failed_try_says_it_may_be_stored(
-    context: BrowserContext, app_url: str
+    context: BrowserContext, app_url: str, failed: int
 ) -> None:
-    # Review finding X10: the failed redeem may have stored the draft before its answer
-    # was lost; the refusal of the second try says so.
+    # Review findings X10 and T18: the failed redeem, an error or no answer at all, may
+    # have stored the draft before its answer was lost; the refusal of the next try says so.
     api = Api(context, app_url)
-    api.redeem_statuses = [503, 409]
+    api.redeem_statuses = [failed, 409]
     page = context.new_page()
     ask(page, app_url)
     item = listed_items(page, 1).nth(0)
@@ -685,8 +748,8 @@ FAILED_STEPS = [
     ),
     pytest.param(
         {"redeemed": {"state": "done", "result_id": "x"}},
-        "Unexpected response.",
-        "Approved",
+        "Unexpected response: it may be stored already. Ask again only if it was not.",
+        "Not confirmed",
         id="redeem, a bad answer",
     ),
     pytest.param(

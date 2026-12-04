@@ -261,7 +261,7 @@ rm jar                                                # the session cookie
 ### The proposal routes (M1)
 
 `app/api/proposals.py` (M1 PR 15) serves the rest of the plan's contract. All three need the login (401). Every answer is JSON with `Cache-Control: no-store`, and nothing is logged.
-- **`GET /api/proposals`** lists the advisor's own pending proposals stored in the last 10 minutes, newest first, at most 50: `[{proposal_id, tool, mandate_id, arguments, state, created_at}]`. The arguments are as stored; `state` is always `pending`; `created_at` is ISO 8601 with its offset. Approved and done proposals are not listed. Nor is one whose stored call `redeem()` would refuse (`Gate.pending()` checks each as `redeem()` does). The bound of 50 is taken before that check, so a row the list leaves out still counts toward it. A proposal pushed past the bound is not listed, and the panel says it cannot list it (review findings S6 and X11 of #54). `approve()` checks the stored call's hash, not the registry: a call only the registry would refuse gets a token, which `redeem()` then refuses.
+- **`GET /api/proposals`** lists the advisor's own pending proposals stored in the last 10 minutes, newest first, at most 50: `[{proposal_id, tool, mandate_id, arguments, state, created_at}]`. The arguments are as stored; `state` is always `pending`; `created_at` is ISO 8601 with its offset. Approved and done proposals are not listed. Nor is one whose stored call `redeem()` would refuse (`Gate.pending()` checks each as `redeem()` does). The bound of 50 is taken before that check, so a row the list leaves out still counts toward it. A proposal pushed past the bound is not listed, and the panel says how many of the answer's proposals it lists, or that it can list none (review findings S6, S9 and X11 of #54). `approve()` checks the stored call's hash, not the registry: a call only the registry would refuse gets a token, which `redeem()` then refuses.
 - **`POST /api/proposals/<id>/approve`** reads no body and answers `{token, expires_at}`. The token is in this answer and nowhere else.
 - **`POST /api/proposals/<id>/redeem`** takes exactly one `Content-Type: application/json` and at most 1 KiB: a JSON object of exactly `{"token": "…"}`, a string of at most 128 characters. Anything else is one fixed 422, `invalid request`. The answer is `{state: "done", result_id}`, the draft's or follow-up's id.
 - **The Origin.** The two POST routes check it themselves, whatever the login (ADR 0011). They need exactly one `Origin` of `http://` plus a Host the app answers (`http://127.0.0.1:8000` by default), and a `Sec-Fetch-Site`, when sent, of `same-origin`; 403 otherwise. The dev login checks the Origin first as well. A non-browser client with the session cookie can send the same headers: the check proves a request carries the app's Origin, not that the page sent it. The GET needs the login only, as `/api/mandates` does; another origin cannot read its answer, since no CORS header allows it. M3 sets the scheme with the Azure host: until then an https origin is refused, which fails closed.
@@ -350,19 +350,22 @@ Errors name the file (escaped unless it is a plain name, so no file name can sta
 - the trace id, the cost in USD and the tokens;
 - since M1 PR 15, the answer's proposals, in a panel of their own (below).
 
-**The proposals panel** (M1 PR 15; X3 in the plan's amendment of 2026-12-04). After an answer with proposals, the page asks `GET /api/proposals`. It lists those of the answer's ids that come back pending, in the answer's order, once each, as stored, and nothing else. A proposal from a failed turn, an earlier question or another tab never shows, a new question clears the panel, and a reload empties it. When the turn stopped early (any stop but `end_turn`, so the answer is empty), the page lists none of its proposals and says why: no finished answer explains them (review finding X4 of #54). Each proposal shows its tool, its mandate, when it was proposed and every stored argument, each in a frame of its own:
-- a draft's recipients, each on its own line, left to right as stored, with their count, then its subject and its body, which scrolls in a box of its own;
-- a follow-up's title, due date and notes, which scroll the same way.
+**The proposals panel** (M1 PR 15; X3 in the plan's amendment of 2026-12-04). After an answer with proposals, the page asks `GET /api/proposals`. It lists those of the answer's ids that come back pending, in the answer's order, once each, as stored, and nothing else. A proposal from a failed turn, an earlier question or another tab never shows, a new question clears the panel, and a reload empties it. When the turn stopped early (any stop but `end_turn`: the answer is empty or cut off), the page lists none of its proposals and says why: no finished answer explains them (review finding X4 of #54). When only some of the answer's proposals can be listed, it says how many. Each proposal shows its tool, its mandate, when it was proposed and every stored argument, each in a frame of its own:
+- a draft's recipients, each on its own line, left to right as stored, with their count, then its subject and its whole body;
+- a follow-up's title, due date and whole notes.
 
-Right above Approve, a summary names what approving stores, and for whom: the draft's recipients again, or the follow-up's mandate. So the button's meaning does not depend on text far above it, or on a body that imitates the panel (finding X1). Each field is clipped to its own box, so stacked combining marks cannot paint over another line (finding X2).
+A body or notes is never put in a scroll box: one with a hidden end could show a finished-looking draft and hide the rest (review finding X13 of #54).
+
+Right above Approve, a summary names what approving stores, and for whom: the draft's recipients again, or the follow-up's mandate. So the button's meaning does not depend on text far above it, or on a body that imitates the panel (finding X1). Each field is clipped to its own box, so stacked combining marks cannot paint over another field (finding X2); the answer and each source are clipped the same way (finding X15).
 
 Every argument is model output, so it is shown as text. A character that does not show is shown as a marker such as `[U+202E]`. That covers:
 - control and format characters (bidi controls, zero-width characters, tags);
 - variation selectors and other default-ignorables;
 - line and paragraph separators, and any space but U+0020;
-- private-use, unassigned and surrogate code points, and U+2800, the braille blank (threat-model path 4; finding X3).
+- private-use, unassigned and surrogate code points, and U+2800, the braille blank (threat-model path 4; finding X3);
+- a combining mark past the second on one letter, since a clipped stack would read as one accent (finding X14).
 
-A plain space is a marker too wherever a reader cannot see or count it: every space in a recipient, and elsewhere one at the end of a line or of the text, or in a run. A line break stays one in a body or notes and is a marker everywhere else. Not marked: homoglyphs, right-to-left letters, and combining marks (clipped, not marked).
+A plain space is a marker too wherever a reader cannot see or count it: every space in a recipient, and elsewhere one at the end of a line or of the text, or in a run. A line break stays one in a body or notes and is a marker everywhere else. Not marked: homoglyphs and right-to-left letters.
 
 Approve sends approve, then redeem with the token, which the page keeps in memory between the two and never shows. The panel then says the draft or follow-up is stored, with its id, and that nothing was sent. A refusal says the approval did not hold, and the advisor asks again. When the redeem fails otherwise, the page keeps the token, and the button tries again with it. A refusal after such a try says the earlier one may have stored it already. An approve whose answer the page cannot read leaves the proposal approved without a token: the page says so, and the advisor asks again.
 
@@ -386,7 +389,7 @@ A failure is stated with the response's `X-Trace-Id`, when that is 32 lower-case
 - an answer without proposals asks for none, and a new question clears the panel;
 - a late list for an earlier question changes nothing;
 - every recipient is shown on its own line, with the count, and again in the summary right above Approve;
-- each value is framed and clipped, and a body scrolls in its own box;
+- each value is framed and clipped to its field, a body of 200 lines is shown whole, and a long address wraps without losing a character;
 - hostile arguments stay text, with the CSP and with it bypassed;
 - each kind of hidden character becomes its marker in every field, and so does each space a reader cannot count, while visible text outside ASCII stays as it is;
 - one click, or a double click, sends approve once, then redeem with the token, from the page's own origin, and the token never reaches the document;

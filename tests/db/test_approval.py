@@ -679,6 +679,24 @@ UNLISTED: dict[str, Callable[[Connection, str], None]] = {
 }
 
 
+def test_pending_leaves_out_an_id_of_another_shape(
+    gate: approval.Gate, superuser: Connection
+) -> None:
+    # Review finding T16 of #54: a row that is pending, young and holds a valid call is
+    # left out for its id alone, which approve() would refuse before any statement.
+    proposal = gate.propose(issue(MINE.id), call("draft_email"))
+    shapeless = "planted-" + proposal.proposal_id
+    superuser.execute(
+        "INSERT INTO proposals (advisor_id, id, mandate_id, tool, call, call_sha256)"
+        " SELECT advisor_id, %s, mandate_id, tool, call, call_sha256 FROM proposals"
+        " WHERE id = %s",
+        (shapeless, proposal.proposal_id),
+    )
+    found = listed(gate, MINE.id)
+    assert proposal.proposal_id in found, "control: the same call under its own id"
+    assert shapeless not in found
+
+
 @pytest.mark.parametrize("case", sorted(UNLISTED))
 def test_pending_leaves_out_a_call_redeem_would_refuse(
     gate: approval.Gate, superuser: Connection, case: str

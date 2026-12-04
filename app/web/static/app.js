@@ -22,13 +22,14 @@
 // not return. When the turn stopped early (any stop but end_turn) no finished answer
 // explains them, and none is listed (review finding X4). A proposal's arguments are model
 // output too. Every stored argument is shown as text, in a frame, each recipient on its
-// own line, a body or notes in a box of their own; a character that does not show (a
+// own line; a character that does not show (a
 // control, format or bidi character, a tag, a variation selector or other
 // default-ignorable, a separator, a space other than U+0020, a private-use, unassigned or
-// surrogate code point, U+2800) appears as a marker such as [U+202E]. So does a plain
-// space a reader cannot see or count: every one in a recipient, and one at the end of a
-// line or in a run elsewhere. A line break stays one only in a body or notes (threat
-// model, path 4). Right above Approve a summary names what it stores, and for whom.
+// surrogate code point, U+2800, a combining mark past the second on one letter) appears
+// as a marker such as [U+202E]. So does a plain space a reader cannot see or count: every
+// one in a recipient, and one at the end of a line or in a run elsewhere. A line break
+// stays one only in a body or notes (threat model, path 4). A body or notes is shown whole.
+// Right above Approve a summary names what it stores, and for whom.
 // Approve sends approve, then redeem with the token, which stays in memory between the
 // two and never reaches the page; after a failed redeem the button tries again with it.
 // tests/web/test_proposals_panel.py plants each case.
@@ -52,6 +53,10 @@
     /^[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}]$/u;
   // A symbol that draws nothing, outside the classes above (review finding X3).
   const BRAILLE_BLANK = 0x2800;
+  // A combining mark: past the second on one letter, a marker, since a stack of them is
+  // clipped to its field and would read as one accent (review finding X14).
+  const MARK = /^\p{M}$/u;
+  const MARKS_SHOWN = 2;
   const MAX_QUESTION = 2000;
   const TRACE_ID = /^[0-9a-f]{32}$/;
   const DECIMAL = /^[0-9]{1,12}(?:\.[0-9]{1,12})?$/;
@@ -106,6 +111,9 @@
     "No proposal of this answer can be listed: it expired ten minutes after it was" +
     " made, was used already, or is not among the 50 most recent. Ask again to get a" +
     " fresh one.";
+  // A redeem whose answer the page cannot read: the call may have run (finding S10).
+  const STORED_UNCLEAR =
+    "Unexpected response: it may be stored already. Ask again only if it was not.";
   const STOPPED_EARLY =
     "The turn stopped early, so its proposals are not listed: no finished answer" +
     " explains them. Ask again to get a fresh one.";
@@ -321,11 +329,13 @@
     const holder = span(className, "");
     const characters = Array.from(text);
     let run = "";
+    let marks = 0;
     characters.forEach((character, index) => {
+      marks = MARK.test(character) ? marks + 1 : 0;
       const shown =
         character === " "
           ? !unseenSpace(characters, index, allSpaces === true)
-          : (lines && character === "\n") || !hidden(character);
+          : (lines && character === "\n") || (!hidden(character) && marks <= MARKS_SHOWN);
       if (shown) {
         run += character;
       } else {
@@ -435,7 +445,7 @@
         const done = await readJson(response);
         token = null;
         if (!isObject(done) || done.state !== "done" || typeof done.result_id !== "string" || !RESULT_ID.test(done.result_id)) {
-          stop(withTrace("Unexpected response.", response), "Approved");
+          stop(withTrace(STORED_UNCLEAR, response), "Not confirmed");
           return;
         }
         const tail = item.tool === "draft_email" ? " Nothing was sent." : "";
@@ -506,7 +516,16 @@
         .map((id) => data.find((entry) => entry.proposal_id === id))
         .filter((entry) => entry !== undefined);
       byId("proposal-list").replaceChildren(...pending.map(proposalItem));
-      status.textContent = pending.length === 0 ? NONE_PENDING : "";
+      if (pending.length === 0) {
+        status.textContent = NONE_PENDING;
+      } else if (pending.length < wanted.length) {
+        // Some of the answer's proposals are missing (finding S9 of #54).
+        status.textContent =
+          `${pending.length} of ${wanted.length} proposals of this answer are listed: the` +
+          " others expired, were used already, or are not among the 50 most recent.";
+      } else {
+        status.textContent = "";
+      }
     } catch {
       if (mine === latest) {
         status.textContent = withTrace("The request failed: no answer from the server.", response);

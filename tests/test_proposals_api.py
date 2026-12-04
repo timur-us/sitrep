@@ -274,8 +274,8 @@ def test_a_fetch_from_another_site_is_403(without_shim: TestClient, site: str) -
 
 
 def test_the_list_needs_no_origin(without_shim: TestClient) -> None:
-    # A GET, as /api/mandates: the login only (the cookie is SameSite=Strict, and the
-    # answer is same-origin only, Cross-Origin-Resource-Policy).
+    # A GET, as /api/mandates: the login only (the cookie is SameSite=Strict, and no CORS
+    # header lets another origin read the answer).
     assert closed_pool(without_shim.get(LIST))
     assert closed_pool(without_shim.get(LIST, headers={"Origin": "null"}))
 

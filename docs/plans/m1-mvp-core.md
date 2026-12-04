@@ -1087,19 +1087,22 @@ Amended (2026-12-04, M1 PR 15): X3, PR 14's handover, decided by the agent as a 
     - his instruction for this PR: `app/api/proposals.py` in `CALLERS`, as the test's docstring says;
     - his answer when asked: T13's test empties `CALLERS` before its first assertion, which needs the file outside it, then sets it to the route as before;
   - `tests/test_ui_page.py`: the scan's request and element rules, and the panel's markup;
-  - `tests/test_docs.py`.
+  - `tests/test_docs.py`;
+  - `tests/test_proposals_api.py` and `tests/db/test_proposal_routes.py`, the routes' tests without and with the database, beside the plan's `tests/web/`.
 - **The review round of #54 (2026-12-04),** derived by the agent from the reviews, for Timur to confirm:
-  - **No list when the turn stopped early** (finding X4). A stop other than `end_turn` leaves the answer empty, so no finished answer explains the proposals. The page lists none of them, asks no list, and says why. They expire unapproved. This extends X3 as proposed above.
+  - **No list when the turn stopped early** (finding X4). A stop other than `end_turn` leaves the answer empty or cut off (`budget` keeps a partial text), so no finished answer explains the proposals. The page lists none of them, asks no list, and says why. They expire unapproved. This extends X3 as proposed above.
   - **The panel as a review control** (findings X1 to X3):
     - every value sits in a frame of its own, clipped to its field;
-    - a body or notes scrolls in a box of its own;
+    - a body or notes is shown whole, never in a scroll box that could hide its end (finding X13 of the re-review);
+    - a combining mark past the second on one letter is a marker (finding X14), and the answer and each source are clipped too (finding X15);
     - right above Approve, a summary names what it stores and for whom: a draft's recipients again, or a follow-up's mandate;
     - U+2800 is a marker too;
     - so is a plain space a reader cannot count: every space in a recipient, and elsewhere one at a line's end or in a run.
-  - **Not marked, and stated as residuals in path 4:** homoglyphs, right-to-left letters and combining marks (clipped, not marked). A recipient that is a display name, a list or a lookalike stays M2's, with the allowlist (finding X5). `approve()` accepts any pending proposal of the advisor younger than 10 minutes: X3 is the page's rule, and binding a proposal to its request is M2's (finding X8).
-  - **The list's bound** (findings S6 and X11). `LIMIT 50` is taken before the gate's checks, so a row the list leaves out counts toward it. A proposal pushed past the bound is not listed, which fails closed, and the panel says it cannot be listed.
-  - **The page's messages** (S7, X10):
+  - **Not marked, and stated as residuals in path 4:** homoglyphs and right-to-left letters. A recipient that is a display name, a list or a lookalike stays M2's, with the allowlist (finding X5). `approve()` accepts any pending proposal of the advisor younger than 10 minutes: X3 is the page's rule, and binding a proposal to its request is M2's (finding X8).
+  - **The list's bound** (findings S6 and X11). `LIMIT 50` is taken before the gate's checks, so a row the list leaves out counts toward it. A proposal pushed past the bound is not listed, which fails closed. The panel says how many of the answer's proposals it lists, or that it can list none (finding S9).
+  - **The page's messages** (S7, S10, X10):
     - an approve whose answer the page cannot read says the proposal may be approved but cannot be stored from here;
+    - a redeem whose answer it cannot read says the call may be stored already;
     - a refusal after a failed redeem says the earlier try may have stored it.
   - **`approve()` checks the stored call's hash, not the registry** (finding X9). A call only the registry would refuse gets a token, which `redeem()` refuses; it has no effect.
 
