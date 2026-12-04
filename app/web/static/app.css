@@ -145,3 +145,57 @@ button:disabled {
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
 }
+
+/* The proposals panel (M1 PR 15): every stored argument as written, line breaks kept,
+   long tokens wrapped, its direction isolated. A recipient is shown in its stored order,
+   left to right whatever its letters, so no right-to-left letter can reorder an address. */
+#proposals-status:empty {
+  display: none;
+}
+
+.proposals li {
+  margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.proposals .tool,
+.proposals .field,
+.proposals .recipient,
+.proposals .outcome {
+  display: block;
+}
+
+.proposals .tool {
+  font-weight: 600;
+}
+
+.proposals .label {
+  margin-right: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.proposals .value {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.proposals .recipient {
+  margin-left: 1rem;
+  font-family: ui-monospace, monospace;
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+/* A character that does not show, as its code point in a frame. */
+.proposals .invisible {
+  padding: 0 0.15rem;
+  border: 1px solid currentColor;
+  border-radius: 0.2rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.proposals button {
+  margin-top: 0.5rem;
+}

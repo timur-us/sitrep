@@ -35,6 +35,7 @@ hash: sha256
 ttl_seconds: 600
 single_use: true
 binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
+pending_seconds: 600
 ```
 
 ## Consequences
@@ -55,4 +56,5 @@ binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
 - Python 3.12, `secrets` ("32 bytes (256 bits) of randomness is sufficient", as of 2015), https://docs.python.org/3.12/library/secrets.html (accessed 2026-11-08).
 - PostgreSQL 17, "Transaction Isolation", Read Committed (an UPDATE re-checks its WHERE clause on the updated row version after a concurrent commit), https://www.postgresql.org/docs/17/transaction-iso.html (accessed 2026-11-08).
 - M1 PR 14, as built (`app/harness/approval.py`, `db/migrations/0004_approvals.sql`): the binding to the call's sha256 is a column, `bound_sha256`, which `approve()` copies from `call_sha256` and `redeem()` compares the stored call with, so a call rewritten after approval is refused even with its `call_sha256` rewritten too (a superuser who also rewrites `bound_sha256` is not, as "Harder" says). `approve()` also refuses a call that no longer hashes to its `call_sha256`. The token is shape-checked (43 URL-safe characters), and so is the proposal id (32 hex digits), before any statement. Two concurrent redeems run the call once, tested. `docs/plans/m1-mvp-core.md`, PR 14 (2026-11-30).
+- M1 PR 15 (`app/api/proposals.py`, the proposals panel; X3, proposed by the agent for Timur): a pending proposal expires after `pending_seconds`, ten minutes like the token, on the database's clock. `GET /api/proposals` lists only younger ones, pending, whose stored call `redeem()` would accept; `approve()` refuses an older one with the same 409. The panel lists only the proposals of the answer on the page. approve and redeem check the exact Origin themselves, besides the dev login. `docs/plans/m1-mvp-core.md`, PR 15 (2026-12-04).
 - RFC 8725, "JSON Web Token Best Current Practices", section 2.1, "Weak Signatures and Insufficient Signature Validation" (`none`, RS256 switched to HS256), https://www.rfc-editor.org/rfc/rfc8725 (2020; accessed 2026-11-08).

@@ -264,15 +264,19 @@ def test_a_redeem_of_another_content_type_is_422(
 
 
 def test_two_content_types_are_422(signed_in: TestClient) -> None:
-    headers = [("origin", BASE), ("content-type", "application/json")] * 2
+    headers = [("origin", BASE), ("content-type", "application/json")]
+    headers.append(("content-type", "application/json"))
     response = signed_in.post(REDEEM, content=f'{{"token": "{TOKEN}"}}', headers=headers)
     assert response.status_code == 422, response.status_code
 
 
 def test_a_well_formed_token_reaches_the_gate(signed_in: TestClient) -> None:
     # Control for the 422s: a token of any shape is the gate's to refuse, not the body's.
+    # One of its shape goes to the database; another the gate refuses before any
+    # statement, with the one 409.
     assert closed_pool(redeem(signed_in, {"token": TOKEN}))
-    assert closed_pool(redeem(signed_in, {"token": "short"}))
+    short = redeem(signed_in, {"token": "short"})
+    assert (short.status_code, short.json()) == (409, {"detail": approval.REFUSED})
 
 
 def test_approve_reads_no_body(signed_in: TestClient) -> None:

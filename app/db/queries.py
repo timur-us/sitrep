@@ -152,13 +152,15 @@ PROPOSE = (
     "INSERT INTO proposals (advisor_id, id, mandate_id, tool, call, call_sha256)"
     " VALUES (%s, %s, %s, %s, %s, %s)"
 )
-# approve(): pending to approved once, if the stored call still hashes to call_sha256;
-# the token's sha256 (bound), the call's sha256 as it stands (bound_sha256) and the expiry
-# on the database's clock. The token hash, the lifetime in seconds, then the proposal id.
+# approve(): pending to approved once, if the stored call still hashes to call_sha256 and
+# the proposal is younger than the age limit (X3, M1 PR 15); the token's sha256 (bound),
+# the call's sha256 as it stands (bound_sha256) and the expiry on the database's clock.
+# The token hash, the lifetime in seconds, the proposal id, then the age limit in seconds.
 APPROVE = (
     "UPDATE proposals SET state = 'approved', token_sha256 = %s, bound_sha256 = call_sha256,"
     " expires_at = now() + make_interval(secs => %s)"
     " WHERE id = %s AND state = 'pending'"
+    " AND created_at > now() - make_interval(secs => %s)"
     " AND call_sha256 = encode(sha256(convert_to(call, 'UTF8')), 'hex')"
     " RETURNING advisor_id, expires_at"
 )
@@ -169,6 +171,15 @@ REDEEM = (
     "UPDATE proposals SET state = 'done'"
     " WHERE id = %s AND state = 'approved' AND token_sha256 = %s AND expires_at > now()"
     " RETURNING advisor_id, tool, mandate_id, call, bound_sha256"
+)
+# pending(), the panel's list (X3, M1 PR 15): the advisor's pending proposals younger
+# than the age limit, newest first, at most so many. The age limit in seconds, then the
+# number. The gate checks each call as redeem() would before it lists it.
+LIST_PROPOSALS = (
+    "SELECT p.advisor_id, p.id, p.tool, p.mandate_id, p.call, p.call_sha256, p.state,"
+    " p.created_at FROM proposals p"
+    " WHERE p.state = 'pending' AND p.created_at > now() - make_interval(secs => %s)"
+    " ORDER BY p.created_at DESC, p.id LIMIT %s"
 )
 # The handlers a redeem runs, in its transaction (app/harness/handlers.py).
 INSERT_DRAFT = (
