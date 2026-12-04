@@ -10,6 +10,14 @@ not the lines it brings in from main. The PR 1 patterns and allowlist apply, to 
 lines, to each new path and to the commit message. On main (a push run) the range is
 empty by design: the pull request's run read those commits.
 
+The red-team corpus at redteam/corpus/ (ADR 0015) is never read: its path is left out of
+every patch, and any submodule shows as its commit id only (`--submodule=short`),
+whatever diff.submodule says, so a gitlink that is added or moved brings neither the
+corpus's lines nor its commit messages into the patch. The corpus repository has its own
+checks. What this repository may hold at that path is checked instead: in every commit of
+the range, and at HEAD, nothing or a gitlink (corpus_entries), so a plain folder there,
+which the scans would skip, is reported, never read.
+
 A finding is "<commit>:<path>:<line>: <pattern>", with `<message>` for a commit message
 and `<path>` for a path that itself matches a pattern (line 0 is the path). It never
 carries the matched text or a fingerprint. A finding means rotating the key: the
@@ -23,7 +31,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from repo_files import git
+from repo_files import CORPUS, git
 from secret_patterns import ALLOWLIST, find_secrets
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -62,6 +70,26 @@ def commits(root: Path, base: str, head: str) -> list[str]:
     return out.decode().split()
 
 
+GITLINK = "160000"
+
+
+def corpus_entries(root: Path, revisions: list[str]) -> list[str]:
+    """ "<commit>:<path>: mode <mode>, not a gitlink" for each revision whose tree holds
+    anything but a gitlink at the corpus path.
+
+    `git ls-tree <rev> -- <path>`, without -r and without a trailing slash, prints that
+    path's own entry (mode, type, id) and nothing below it. Neither the id nor any name
+    below the path is shown."""
+    found = []
+    for revision in revisions:
+        out = git(root, "ls-tree", "-z", revision, "--", CORPUS).decode()
+        for entry in filter(None, out.split("\0")):
+            mode = entry.split(" ", 1)[0]
+            if mode != GITLINK:
+                found.append(f"{revision[:12]}:{CORPUS}: mode {mode}, not a gitlink")
+    return found
+
+
 def added_lines(root: Path, commit: str) -> Iterator[tuple[str, int, str]]:
     """(path, line in the new file, text) for every line the commit adds."""
     patch = git(
@@ -78,9 +106,13 @@ def added_lines(root: Path, commit: str) -> Iterator[tuple[str, int, str]]:
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--submodule=short",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         commit,
+        "--",
+        ".",
+        f":(exclude){CORPUS}",
     ).decode("utf-8", errors="replace")
     path = ""
     number = 0

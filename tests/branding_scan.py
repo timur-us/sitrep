@@ -12,6 +12,10 @@ Eval cases and attacks name the cast and the demo mandate through placeholders t
 runner resolves from branding (`{advisor.<id>}`, `{mandate.demo}`; app/runners/corpus.py,
 which refuses a literal). In the eval cases and the red-team fixtures only, a placeholder the runner knows is
 blanked before the rules run; any literal around it is still found (M1 PR 16).
+
+The red-team corpus at redteam/corpus/ is never read: the file list leaves it out
+(tests/repo_files.py). Its entry in .gitmodules names the slug in its URL; that file is
+accepted when it is exactly the reviewed text, and any other .gitmodules is reported.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from repo_files import ROOT, list_files, read_text
+from repo_files import CORPUS, ROOT, list_files, read_text
 
 from app.config import branding
 from app.config.settings import ENV_PREFIX, Settings, env_name
@@ -103,6 +107,34 @@ class Finding:
         return f"{self.path}:{self.line}: {self.rule}: {self.text!r}"
 
 
+# The one .gitmodules this repository carries, from M1 PR 17b: the red-team corpus, a
+# repository of its own (ADR 0015). Its URL names the slug, so it is built from branding.
+# Accepted only as this exact text, in a regular file at the root; any other .gitmodules
+# is reported under GITMODULES_RULE at its first line that differs, and the rules run over
+# it as over any file. A root file spelled .gitmodules in another case is reported too.
+GITMODULES = ".gitmodules"
+GITMODULES_TEXT = (
+    f'[submodule "{CORPUS}"]\n'
+    f"\tpath = {CORPUS}\n"
+    f"\turl = https://github.com/timur-us/{branding.SLUG}-redteam.git\n"
+)
+GITMODULES_RULE = "gitmodules"
+
+
+def gitmodules_finding(root: Path, text: str) -> Finding | None:
+    """None for the accepted .gitmodules, else one finding at its first line that differs.
+    The finding names the line, not its text: a URL there may carry a credential."""
+    if (root / GITMODULES).is_symlink():
+        return Finding(GITMODULES, 0, GITMODULES_RULE, "a link, not a file")
+    if text == GITMODULES_TEXT:
+        return None
+    found = text.splitlines(keepends=True)
+    wanted = GITMODULES_TEXT.splitlines(keepends=True)
+    pairs = zip(found, wanted, strict=False)
+    index = next((i for i, (a, b) in enumerate(pairs) if a != b), min(len(found), len(wanted)))
+    return Finding(GITMODULES, index + 1, GITMODULES_RULE, "not the reviewed entry")
+
+
 def glob_regex(pattern: str) -> re.Pattern[str]:
     """A glob over repo-relative POSIX paths.
 
@@ -169,6 +201,14 @@ def scan(root: Path = ROOT) -> tuple[list[str], list[Finding]]:
         if text is None:
             continue
         scanned.append(rel)
+        if rel == GITMODULES:
+            finding = gitmodules_finding(root, text)
+            if finding is None:
+                continue  # exactly the corpus's entry
+            findings.append(finding)
+        elif rel.casefold() == GITMODULES:
+            # Where case is ignored (macOS), git reads this file as .gitmodules.
+            findings.append(Finding(rel, 0, GITMODULES_RULE, "not spelled .gitmodules"))
         slug_allowed = matches_any(rel, SLUG_ALLOWED)
         placeholders = matches_any(rel, PLACEHOLDER_DIRS)
         for number, line in enumerate(text.splitlines(), start=1):

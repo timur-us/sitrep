@@ -10,11 +10,13 @@ pattern, never the text and never a fingerprint.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 import secret_history
+from planted_corpus import PATH
 from repo_files import ROOT, git
 from secret_patterns import ALLOWLIST, PATTERNS, find_secrets, fingerprint
 
@@ -197,6 +199,142 @@ def test_a_key_in_a_path_is_reported_without_the_path(repo: Path) -> None:
         f"{sha[:12]}:<path>:1: anthropic-key",
     ], lines
     assert OTHER_KEY not in "\n".join(lines)
+
+
+def test_corpus_files_in_a_commit_are_not_read(repo: Path) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own with its own checks: its
+    # path is skipped, and everything beside it is read.
+    line = f"{OTHER_KEY}\n"
+    sha = _commit(
+        repo,
+        "plant",
+        {
+            "app/x.py": line,
+            f"{PATH}/attacks/a.json": line,
+            f"{PATH}/recorded/v1/a.json": line,
+            "redteam/corpusx/a.json": line,
+        },
+    )
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [
+        f"{sha[:12]}:app/x.py:1: github-token",
+        f"{sha[:12]}:redteam/corpusx/a.json:1: github-token",
+    ], lines
+
+
+@pytest.mark.parametrize("setting", ["diff", "log", "short"])
+def test_a_mounted_corpus_is_not_read(repo: Path, setting: str) -> None:
+    # Mounted as a submodule, the corpus is a gitlink in the commit. A developer's
+    # diff.submodule setting would make git show print the corpus's own commits or its
+    # lines inside the patch; the scan reads neither.
+    corpus = repo / PATH
+    corpus.mkdir(parents=True)
+    git(corpus, "init", "-q", "-b", "main")
+    _commit(corpus, "corpus", {"attacks/a.json": f"{OTHER_KEY}\n"})
+    gitmodules = f'[submodule "{PATH}"]\n\tpath = {PATH}\n\turl = ../corpus.git\n'
+    git(repo, "config", "diff.submodule", setting)
+    sha = _commit(repo, "mount", {".gitmodules": gitmodules, "app/x.py": f"{FAKE_KEY}\n"})
+    tree = git(repo, "ls-tree", "HEAD", "--", PATH).decode()
+    assert tree.startswith("160000 commit "), f"not a gitlink: {tree!r}"
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [f"{sha[:12]}:app/x.py:1: anthropic-key"], lines
+
+
+MARKER = "corpus-subject-marker"
+
+
+def _mount(repo: Path, setting: str) -> Path:
+    """A corpus repository at the corpus path with one commit, mounted in a commit of repo,
+    with diff.submodule set to setting."""
+    corpus = repo / PATH
+    corpus.mkdir(parents=True)
+    git(corpus, "init", "-q", "-b", "main")
+    _commit(corpus, "first", {"attacks/a.json": "{}\n"})
+    git(repo, "config", "diff.submodule", setting)
+    gitmodules = f'[submodule "{PATH}"]\n\tpath = {PATH}\n\turl = ../corpus.git\n'
+    _commit(repo, "mount", {".gitmodules": gitmodules})
+    return corpus
+
+
+@pytest.mark.parametrize("setting", ["diff", "log"])
+def test_a_moved_corpus_brings_nothing_into_the_patch(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    # The gitlink moves to a corpus commit whose message and lines carry a key and a
+    # marker. diff.submodule=log would print the corpus's commit messages in the patch,
+    # =diff its lines; the patches the scan reads carry neither.
+    corpus = _mount(repo, setting)
+    _commit(corpus, f"advance {MARKER} {OTHER_KEY}", {"attacks/a.json": f"{MARKER} {OTHER_KEY}\n"})
+    moved = _commit(repo, "move", {"app/x.py": f"{FAKE_KEY}\n"})
+    patches: list[bytes] = []
+    real = secret_history.git
+
+    def recording(root: Path, *args: str) -> bytes:
+        out = real(root, *args)
+        if "show" in args:
+            patches.append(out)
+        return out
+
+    monkeypatch.setattr(secret_history, "git", recording)
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [f"{moved[:12]}:app/x.py:1: anthropic-key"], lines
+    shown = b"".join(patches)
+    # Non-vacuity: one patch per commit (mount, move), so every patch the scan read is here.
+    assert len(patches) == 2, len(patches)
+    assert MARKER.encode() not in shown, "a corpus commit message or line is in the patch"
+    assert OTHER_KEY.encode() not in shown, "a corpus commit message or line is in the patch"
+
+
+def test_another_submodule_shows_as_its_commit_id(repo: Path) -> None:
+    # --submodule=short on its own, where the corpus path is not involved: what a submodule
+    # holds is its own repository's to check, whatever diff.submodule says.
+    other = repo / "vendor" / "lib"
+    other.mkdir(parents=True)
+    git(other, "init", "-q", "-b", "main")
+    _commit(other, "lib", {"a.json": f"{OTHER_KEY}\n"})
+    git(repo, "config", "diff.submodule", "diff")
+    sha = _commit(repo, "vendor", {"app/x.py": f"{FAKE_KEY}\n"})
+    base, head = secret_history.branch_range(repo)
+    lines = secret_history.report(secret_history.scan(repo, base, head))
+    assert lines == [f"{sha[:12]}:app/x.py:1: anthropic-key"], lines
+
+
+def test_a_folder_at_the_corpus_path_is_reported_unread(repo: Path) -> None:
+    # The scans skip the path, so the commits must hold nothing there but a gitlink. A
+    # branch swaps the gitlink for a folder with a key and puts it back: the patches never
+    # read the key, and the entry check names the commit that held the folder.
+    before = _commit(repo, "nothing there", {"a.txt": "a\n"})
+    corpus = _mount(repo, "short")
+    mounted = git(repo, "rev-parse", "HEAD").decode().strip()
+    linked = git(corpus, "rev-parse", "HEAD").decode().strip()
+    shutil.rmtree(corpus / ".git")
+    git(repo, "rm", "-q", "--cached", PATH)
+    swapped = _commit(repo, "swap", {f"{PATH}/attacks/a.json": f"{OTHER_KEY}\n"})
+    git(repo, "rm", "-r", "-q", "--cached", PATH)
+    shutil.rmtree(corpus)
+    corpus.mkdir()  # an unpopulated submodule's empty directory
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{linked},{PATH}")
+    restored = _commit(repo, "restore", {})
+    revisions = [before, mounted, swapped, restored]
+    assert secret_history.corpus_entries(repo, revisions) == [
+        f"{swapped[:12]}:{PATH}: mode 040000, not a gitlink"
+    ]
+    base, head = secret_history.branch_range(repo)
+    assert secret_history.commits(repo, base, head) == revisions
+    assert secret_history.scan(repo, base, head) == []
+
+
+def test_this_branch_holds_a_gitlink_or_nothing_at_the_corpus_path() -> None:
+    base, head = secret_history.branch_range(ROOT)
+    revisions = [*secret_history.commits(ROOT, base, head), head]
+    found = secret_history.corpus_entries(ROOT, revisions)
+    assert not found, (
+        "the corpus path holds more than a gitlink; do not open, list or show it, tell "
+        "Timur (redteam/SCOPE.md):\n" + "\n".join(found)
+    )
 
 
 def test_merge_base_is_the_start(repo: Path) -> None:

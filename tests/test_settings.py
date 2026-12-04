@@ -19,6 +19,7 @@ from branding_scan import matches_any
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from planted_corpus import STATES, plant, reads_below
 from pydantic import ValidationError
 from repo_files import ROOT, git, list_files, read_text
 
@@ -53,8 +54,8 @@ URL_ROLES = (names.APP_ROLE, names.MIGRATOR_ROLE)
 KEY_FIELD = "anthropic_api_key"
 
 # Every file git sees is read (review finding test-1), except the records that keep their
-# history (decision records, plans, reports name the old variables on purpose) and the
-# generated lock.
+# history (decision records, plans, reports name the old variables on purpose), the
+# generated lock, and the red-team corpus, which the file list leaves out (ADR 0015).
 HISTORY = ("docs/decisions/**", "docs/plans/**", "docs/reports/**", "uv.lock")
 # A database URL variable without the prefix: the bare name as a whole token. A prefixed
 # name does not match, since an underscore precedes the bare part, and neither does a
@@ -279,6 +280,26 @@ def test_planted_repository_is_scanned(tmp_path: Path) -> None:
         f"compose.yaml:1: {bare.lower()}",
         f"evals/run.sh:1: {migration}",
     ]
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_the_url_scan_skips_the_corpus(tmp_path: Path, state: str) -> None:
+    # The red-team corpus (ADR 0015) is a repository of its own: the scan skips its path
+    # and reads nothing below it, and reads everything beside it.
+    bare = URL_FIELDS[0].upper()
+    git(tmp_path, "init", "-q")
+    line = f"export {bare}\n"
+    beside = ("evals/run.sh", "redteam/corpus.sh", "redteam/corpusx/run.sh")
+    for rel in beside:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(line)
+    plant(tmp_path, state, {"run.sh": line, "attacks/a.json": line, "README.md": line})
+    with reads_below(tmp_path) as reads:
+        files = live_files(tmp_path)
+        found = bare_url_findings(tmp_path)
+    assert reads == [], reads
+    assert sorted(files) == sorted(beside), sorted(files)
+    assert found == [f"{rel}:1: {bare}" for rel in sorted(beside)], found
 
 
 def test_plaintext_needs_console_and_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
