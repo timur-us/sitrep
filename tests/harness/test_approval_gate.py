@@ -69,8 +69,9 @@ def test_the_gate_takes_a_verified_advisor_only(advisor: object) -> None:
         gate().pending(advisor)  # type: ignore[arg-type]
 
 
-def test_a_pending_proposal_expires_after_ten_minutes() -> None:
-    # X3 (M1 PR 15): the age limit is the token's lifetime, and the list is bounded.
+def test_the_age_limit_and_the_lists_bound_are_pinned() -> None:
+    # X3 (M1 PR 15): the age limit is the token's lifetime, and the list is bounded. Values
+    # only; the behaviour is tests/db/test_approval.py's (review finding T9 of #54).
     assert approval.PENDING_SECONDS == approval.TTL_SECONDS == 600
     assert approval.LISTED == 50
     assert "Pending" in approval.__all__

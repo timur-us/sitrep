@@ -18,9 +18,10 @@ A request meets, in this order:
 2. For the two POST routes, their own Origin check (403), whatever the login (ADR 0011):
    exactly one Origin, equal to the app's own (http:// and a Host the app answers, as
    settings.allowed_host_values lists them; M3 sets the scheme with the Azure host), and
-   a Sec-Fetch-Site, when sent, of exactly same-origin. The GET needs the login only, as
-   /api/mandates does: the session cookie is SameSite=Strict, and the answer is
-   same-origin only (Cross-Origin-Resource-Policy).
+   a Sec-Fetch-Site, when sent, of exactly same-origin. It proves that a request carries
+   the app's Origin, not that the page sent it: a local process with the session can send
+   the same headers. The GET needs the login only, as /api/mandates does: the session
+   cookie is SameSite=Strict, and no CORS header lets another origin read the answer.
 3. For redeem, the body (422, one fixed body that echoes nothing): exactly one
    Content-Type of exactly application/json, at most MAX_BODY bytes as they arrive, and a
    JSON object of exactly `token`, a string of at most MAX_TOKEN characters. approve reads

@@ -23,7 +23,9 @@ its sha256.
   the binding) and the expiry, TTL_SECONDS on the database's clock. Only the advisor's UI
   session reaches it (app/api/proposals.py, M1 PR 15, with the login and the exact
   Origin); tests/test_approval_scope.py keeps every tool, the loop and the runners from
-  the names approve and redeem.
+  the names approve and redeem. It checks the call's hash, not the registry: a call only
+  the registry would refuse gets a token, which redeem() then refuses (review finding X9
+  of #54).
 - **redeem(advisor, proposal_id, token)** refuses a token or a proposal id of another
   shape before any statement. Then, in one advisor transaction: one UPDATE ... RETURNING
   moves approved to done if the token's hash is the stored one and unexpired (Read

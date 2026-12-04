@@ -697,3 +697,22 @@ def test_pending_lists_at_most_listed(gate: approval.Gate, monkeypatch: pytest.M
     made = [gate.propose(advisor, call("create_followup")).proposal_id for _ in range(3)]
     monkeypatch.setattr(approval, "LISTED", 2)
     assert listed(gate, MINE.id) == [made[2], made[1]]
+
+
+def test_the_bound_counts_a_row_the_list_leaves_out(
+    gate: approval.Gate, superuser: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review findings S6, T8 and X11 of #54: the statement takes the LISTED newest pending
+    # rows, and the gate then drops one it would refuse; it fails closed, so a proposal
+    # pushed out of the bound is not listed and cannot be approved from the panel.
+    advisor = issue(MINE.id)
+    made = [gate.propose(advisor, call("create_followup")).proposal_id for _ in range(3)]
+    _unhashed_followup(superuser, made[2])
+    monkeypatch.setattr(approval, "LISTED", 2)
+    assert listed(gate, MINE.id) == [made[1]]
+
+
+def _unhashed_followup(su: Connection, pid: str) -> None:
+    su.execute(
+        "UPDATE proposals SET call = replace(call, 'Call back', 'Wire it') WHERE id = %s", (pid,)
+    )

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted in outline (Timur, 2026-11-08: the M1 plan, PR 2); this text, and its additions listed in PR 2, await Fable's design read. Built in PR 14.
+Accepted in outline (Timur, 2026-11-08: the M1 plan, PR 2); this text, and its additions listed in PR 2, await Fable's design read. Built: PRs 14, 15.
 
 ## Date
 
@@ -24,10 +24,10 @@ SITREP (situation report) runs `draft_email` and `create_followup` only after th
 
 The last option, in `app/harness/approval.py` (PR 14):
 - **`propose()`** stores under row-level security the advisor, the mandate (the composite foreign key `(advisor_id, mandate_id)`, so a foreign mandate stores nothing), the tool, and the canonical call `{tool, mandate_id, arguments}` as text (sorted-key JSON, not `jsonb`) with its sha256. The proposal id is random and approves nothing.
-- **`approve(advisor, proposal_id)`** is reachable from the advisor's UI session only: the login and, as for redeem, an exact Origin (a missing one refused) whatever the login; a scan keeps tools, the loop and the runners from it. It moves `pending` to `approved` once, draws `secrets.token_urlsafe(32)`, returns it with its expiry once, and stores only the token's sha256, bound to the call's sha256, expiring after 10 minutes on the database's clock.
+- **`approve(advisor, proposal_id)`** is reachable from the advisor's UI session only: the login and, as for redeem, an exact Origin (a missing one refused) whatever the login; a scan keeps tools, the loop and the runners from it. It moves `pending` to `approved` once, within `pending_seconds` of proposing, draws `secrets.token_urlsafe(32)`, returns it with its expiry once, and stores only the token's sha256, bound to the call's sha256, expiring after 10 minutes on the database's clock.
 - **`redeem(advisor, proposal_id, token)`** refuses a token of any other shape, then runs one `UPDATE … RETURNING` in the advisor transaction, moving `approved` to `done` if the hash is equal and unexpired. Read Committed re-checks that after a concurrent redeem commits, so one wins. Redeem recomputes sha256 over the returned text, which must equal the bound hash, with tool and mandate equal to the row's; only that text runs, validated again by the registry. The handler writes only in this transaction, so a failure rolls both back and the call succeeds at most once.
 - **No signing key.** Every refusal of approve or redeem is the same 409; the statement does not say which condition failed. The token travels in a request body, never a URL, and is never logged, traced or shown to the model.
-- The Protocol's `approve` and `redeem` signatures change in PR 14.
+- **The panel's list** (PR 15) shows pending proposals `redeem()` would accept.
 
 ```yaml
 token_bytes: 32
@@ -44,7 +44,7 @@ pending_seconds: 600
 - **Harder:**
   - The token proves the advisor's step, not intent beyond the arguments shown: the panel (PR 15) is the real control. The gate is as strong as approve()'s unreachability, which a name scan checks.
   - It holds against the model and the loop, not against SQL injection as the app role, which may update proposal state or write drafts directly, nor against a superuser (ADR 0008).
-  - An unredeemed approval expires; the advisor asks again for a new proposal.
+  - Unredeemed approvals and proposals older than `pending_seconds` expire; the advisor asks again.
   - A non-constant-time comparison leaks bits of a sha256, not of the token.
 - **Watch:** an effect outside the database (sending, M4) needs an outbox keyed to the proposal. M2's recipient allowlist runs at redeem too. PR 14 dropped path 4's "signed".
 

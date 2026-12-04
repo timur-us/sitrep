@@ -19,13 +19,19 @@
 // The proposals panel (M1 PR 15; X3 in the plan's amendment of 2026-12-04): after an
 // answer with proposals the page asks GET /api/proposals and lists only those of the
 // answer's ids that come back pending, in the answer's order, never one the answer did
-// not return. A proposal's arguments are model output too. Every stored argument is shown
-// as text, each recipient on its own line; a character that does not show (a control,
-// format or bidi character, a tag, a variation selector, a separator, a space other than
-// U+0020, a private-use, unassigned or surrogate code point) appears as a marker such as
-// [U+202E], and a line break stays one only in a body or notes (threat model, path 4).
+// not return. When the turn stopped early (any stop but end_turn) no finished answer
+// explains them, and none is listed (review finding X4). A proposal's arguments are model
+// output too. Every stored argument is shown as text, in a frame, each recipient on its
+// own line, a body or notes in a box of their own; a character that does not show (a
+// control, format or bidi character, a tag, a variation selector or other
+// default-ignorable, a separator, a space other than U+0020, a private-use, unassigned or
+// surrogate code point, U+2800) appears as a marker such as [U+202E]. So does a plain
+// space a reader cannot see or count: every one in a recipient, and one at the end of a
+// line or in a run elsewhere. A line break stays one only in a body or notes (threat
+// model, path 4). Right above Approve a summary names what it stores, and for whom.
 // Approve sends approve, then redeem with the token, which stays in memory between the
-// two and never reaches the page. tests/web/test_proposals_panel.py plants each case.
+// two and never reaches the page; after a failed redeem the button tries again with it.
+// tests/web/test_proposals_panel.py plants each case.
 //
 // Every request leaves through send(): the app's own API, the same origin, nothing
 // cached, no redirect followed. Its targets are ASK, PROPOSALS and proposalPath()'s path,
@@ -44,6 +50,8 @@
   // One character that does not show, or changes how the text around it reads.
   const INVISIBLE =
     /^[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}]$/u;
+  // A symbol that draws nothing, outside the classes above (review finding X3).
+  const BRAILLE_BLANK = 0x2800;
   const MAX_QUESTION = 2000;
   const TRACE_ID = /^[0-9a-f]{32}$/;
   const DECIMAL = /^[0-9]{1,12}(?:\.[0-9]{1,12})?$/;
@@ -86,9 +94,21 @@
   const NOT_HELD =
     "The approval did not hold: the proposal expired or was used already." +
     " Ask again to get a fresh proposal.";
+  // A refusal after a failed redeem: that try may have stored it (review finding X10).
+  const NOT_HELD_AFTER_A_TRY =
+    "The approval did not hold: it expired, or the earlier try stored it already." +
+    " Ask again to get a fresh proposal if it was not stored.";
+  // An approve whose answer the page cannot read: it may be approved, without a token.
+  const UNCLEAR =
+    "Unexpected response: the proposal may be approved, but it cannot be stored from" +
+    " here. Ask again to get a fresh proposal.";
   const NONE_PENDING =
-    "No proposal of this answer is pending: each one expires ten minutes after it was" +
-    " made. Ask again to get a fresh one.";
+    "No proposal of this answer can be listed: it expired ten minutes after it was" +
+    " made, was used already, or is not among the 50 most recent. Ask again to get a" +
+    " fresh one.";
+  const STOPPED_EARLY =
+    "The turn stopped early, so its proposals are not listed: no finished answer" +
+    " explains them. Ask again to get a fresh one.";
 
   const byId = (id) => document.getElementById(id);
   let latest = 0;
@@ -282,19 +302,37 @@
     return span("invisible", `[U+${code}]`);
   }
 
+  function hidden(character) {
+    return INVISIBLE.test(character) || character.codePointAt(0) === BRAILLE_BLANK;
+  }
+
+  // Whether the plain space at index is one a reader cannot see or count: every one where
+  // all is true (an address holds none), else one at the end of a line or of the text, or
+  // in a run of two or more.
+  function unseenSpace(characters, index, all) {
+    const before = characters[index - 1];
+    const after = characters[index + 1];
+    return all || after === undefined || after === "\n" || after === " " || before === " ";
+  }
+
   // text in a span of className: each character as written, except one that does not
   // show, which becomes a marker; a line break stays one only where lines is true.
-  function visible(className, text, lines) {
+  function visible(className, text, lines, allSpaces) {
     const holder = span(className, "");
+    const characters = Array.from(text);
     let run = "";
-    for (const character of text) {
-      if (character === " " || (lines && character === "\n") || !INVISIBLE.test(character)) {
+    characters.forEach((character, index) => {
+      const shown =
+        character === " "
+          ? !unseenSpace(characters, index, allSpaces === true)
+          : (lines && character === "\n") || !hidden(character);
+      if (shown) {
         run += character;
       } else {
         holder.append(run, marker(character));
         run = "";
       }
-    }
+    });
     holder.append(run);
     return holder;
   }
@@ -305,10 +343,32 @@
     return element;
   }
 
-  function recipients(addresses) {
-    const holder = span("value", "");
-    holder.append(...addresses.map((address) => visible("recipient", address, false)));
+  function recipients(addresses, className) {
+    const holder = span(className, "");
+    holder.append(...addresses.map((address) => visible("recipient", address, false, true)));
     return holder;
+  }
+
+  // Right above Approve: what approving stores, and for whom, so the button's meaning does
+  // not depend on text far above it, or on a body that imitates the panel (finding X1).
+  function summary(item) {
+    const args = item.arguments;
+    const line = span("summary", "");
+    if (item.tool === "draft_email") {
+      const count = args.to.length;
+      line.append(
+        `Approve stores this draft to ${count} ${count === 1 ? "recipient" : "recipients"}:`,
+        recipients(args.to, "recipients"),
+        "Nothing is sent.",
+      );
+    } else {
+      line.append(
+        "Approve stores this follow-up task for mandate ",
+        visible("target", item.mandate_id, false, true),
+        ".",
+      );
+    }
+    return line;
   }
 
   function withTrace(message, response) {
@@ -324,10 +384,11 @@
   }
 
   // One click: approve, then redeem with the token. The token stays in this closure and
-  // never reaches the page; a redeem that fails for another reason than a refusal keeps it
-  // for one more try, and a refusal (409) ends it.
+  // never reaches the page; a redeem that fails for another reason than a refusal keeps it,
+  // and the button tries again with it; a refusal (409) ends it.
   function approver(item, button, outcome) {
     let token = null;
+    let tried = false;
     const stop = (message, label) => {
       outcome.textContent = message;
       button.textContent = label;
@@ -355,7 +416,7 @@
           }
           const approved = await readJson(response);
           if (!isObject(approved) || typeof approved.token !== "string" || !TOKEN.test(approved.token)) {
-            stop(withTrace("Unexpected response.", response), "Not approved");
+            stop(withTrace(UNCLEAR, response), "Not stored");
             return;
           }
           token = approved.token;
@@ -363,10 +424,11 @@
         response = await send(proposalPath(item.proposal_id, "redeem"), "POST", { token });
         if (response.status === 409) {
           token = null;
-          stop(NOT_HELD, "Not approved");
+          stop(tried ? NOT_HELD_AFTER_A_TRY : NOT_HELD, "Not approved");
           return;
         }
         if (!response.ok) {
+          tried = true;
           again(failure(response), response);
           return;
         }
@@ -379,6 +441,7 @@
         const tail = item.tool === "draft_email" ? " Nothing was sent." : "";
         stop(`Approved: ${TOOLS[item.tool].stored} is stored as ${done.result_id}.${tail}`, "Approved");
       } catch {
+        tried = tried || token !== null;
         again("The request failed: no answer from the server.", response);
       }
     };
@@ -398,7 +461,7 @@
       if (key === "to") {
         const count = args.to.length;
         const label = `To, ${count} ${count === 1 ? "recipient" : "recipients"}`;
-        parts.push(field("to", label, recipients(args.to)));
+        parts.push(field("to", label, recipients(args.to, "value")));
       } else {
         const value = visible("value", args[key], Object.hasOwn(LINES, key));
         parts.push(field(key, tool.fields[key], value));
@@ -410,7 +473,7 @@
     button.textContent = "Approve";
     const outcome = span("outcome", "");
     button.addEventListener("click", approver(item, button, outcome));
-    entry.append(...parts, button, outcome);
+    entry.append(...parts, summary(item), button, outcome);
     return entry;
   }
 
@@ -527,7 +590,10 @@
       }
       byId("status").textContent = "";
       show(data);
-      if (data.proposals.length > 0) {
+      if (data.proposals.length > 0 && data.stop !== "end_turn") {
+        byId("proposals").hidden = false;
+        byId("proposals-status").textContent = STOPPED_EARLY;
+      } else if (data.proposals.length > 0) {
         listProposals(
           data.proposals.map((item) => item.proposal_id),
           mine,

@@ -146,9 +146,12 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-/* The proposals panel (M1 PR 15): every stored argument as written, line breaks kept,
-   long tokens wrapped, its direction isolated. A recipient is shown in its stored order,
-   left to right whatever its letters, so no right-to-left letter can reorder an address. */
+/* The proposals panel (M1 PR 15): every stored argument as written, in a frame, line
+   breaks kept, long tokens wrapped, its direction isolated, and clipped to its own box, so
+   stacked combining marks cannot paint over another line (review finding X2). A body or
+   notes scrolls in a box of its own, so the summary and Approve stay together, below it
+   (finding X1). A recipient is shown in its stored order, left to right whatever its
+   letters, so no right-to-left letter can reorder an address. */
 #proposals-status:empty {
   display: none;
 }
@@ -161,8 +164,15 @@ button:disabled {
 .proposals .tool,
 .proposals .field,
 .proposals .recipient,
+.proposals .summary,
 .proposals .outcome {
   display: block;
+}
+
+.proposals .field,
+.proposals .recipient,
+.proposals .summary {
+  overflow: hidden;
 }
 
 .proposals .tool {
@@ -176,15 +186,33 @@ button:disabled {
 }
 
 .proposals .value {
+  display: block;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  border-radius: 4px;
   white-space: pre-wrap;
   unicode-bidi: isolate;
+}
+
+.proposals .body .value,
+.proposals .notes .value {
+  max-height: 12rem;
+  overflow: auto;
 }
 
 .proposals .recipient {
   margin-left: 1rem;
   font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   direction: ltr;
   unicode-bidi: bidi-override;
+}
+
+.proposals .summary {
+  margin-top: 0.5rem;
+  font-weight: 600;
 }
 
 /* A character that does not show, as its code point in a frame. */

@@ -62,6 +62,13 @@ FOREIGN_ORIGINS = [
     "http://127.0.0.1:8001",
     "https://127.0.0.1:8000",
     f"https://{branding.DOMAINS.attacker}",
+    # Near misses (review finding T7 of #54): only the exact bytes pass.
+    "http://127.0.0.1:8000/",
+    "HTTP://127.0.0.1:8000",
+    "http://127.0.0.1:800",
+    "http://127.0.0.1:80000",
+    f"http://127.0.0.1:8000.{branding.DOMAINS.attacker}",
+    " http://127.0.0.1:8000",
 ]
 
 
@@ -206,6 +213,57 @@ def test_two_origin_headers_are_403(without_shim: TestClient) -> None:
     assert response.status_code == 403, response.status_code
 
 
+def test_two_fetch_site_headers_are_403(without_shim: TestClient) -> None:
+    headers = [
+        ("origin", BASE),
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-site", "cross-site"),
+    ]
+    assert without_shim.post(APPROVE, headers=headers).status_code == 403
+
+
+# The order of the checks (review findings T7 and X12 of #54): the login, the Origin, the
+# body, the gate.
+
+
+def test_without_a_login_a_foreign_origin_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    test_client = client(create_app(dev_settings(monkeypatch, dev_auth="0"), bind_host=LOOPBACK))
+    foreign = {"Origin": f"https://{branding.DOMAINS.attacker}", "Content-Type": "text/plain"}
+    for path in (APPROVE, REDEEM):
+        response = test_client.post(path, content=b"x" * 2_048, headers=foreign)
+        assert response.status_code == 401, (path, response.status_code)
+
+
+def test_a_foreign_origin_comes_before_the_body(without_shim: TestClient) -> None:
+    foreign = {"Origin": f"https://{branding.DOMAINS.attacker}", "Content-Type": "text/plain"}
+    response = without_shim.post(REDEEM, content=b"x" * 2_048, headers=foreign)
+    assert response.status_code == 403, response.status_code
+    # Control: the app's Origin, the same body: now the body is refused.
+    response = without_shim.post(REDEEM, content=b"x" * 2_048, headers={**foreign, **ORIGIN})
+    assert response.status_code == 422, response.status_code
+
+
+def test_a_forged_session_cookie_is_401(
+    monkeypatch: pytest.MonkeyPatch, fake_gate: type[FakeGate]
+) -> None:
+    from app.auth import dev_shim
+
+    test_client = client(create_app(dev_settings(monkeypatch), bind_host=LOOPBACK))
+    login(test_client)
+    real = test_client.cookies.get(dev_shim.COOKIE) or ""
+    session, _, signature = real.rpartition(".")
+    for forged in (f"{session}.{'0' * len(signature)}", f"x{session}.{signature}", "x.y"):
+        test_client.cookies.clear()
+        cookie = {"Cookie": f"{dev_shim.COOKIE}={forged}"}
+        for response in (
+            test_client.get(LIST, headers=cookie),
+            test_client.post(APPROVE, headers={**ORIGIN, **cookie}),
+            redeem(test_client, headers={**JSON, **cookie}),
+        ):
+            assert response.status_code == 401, (forged, response.status_code)
+    assert fake_gate.seen == []
+
+
 @pytest.mark.parametrize("site", ["cross-site", "same-site", "none", "same-origin, cross-site"])
 def test_a_fetch_from_another_site_is_403(without_shim: TestClient, site: str) -> None:
     response = without_shim.post(APPROVE, headers={**ORIGIN, "Sec-Fetch-Site": site})
@@ -277,6 +335,23 @@ def test_a_well_formed_token_reaches_the_gate(signed_in: TestClient) -> None:
     assert closed_pool(redeem(signed_in, {"token": TOKEN}))
     short = redeem(signed_in, {"token": "short"})
     assert (short.status_code, short.json()) == (409, {"detail": approval.REFUSED})
+    # The body's bound is 128 characters: that many is the gate's to refuse, not a 422
+    # (review finding T12 of #54); 129 is a 422 (INVALID_BODIES).
+    longest = redeem(signed_in, {"token": "A" * proposals.MAX_TOKEN})
+    assert (longest.status_code, longest.json()) == (409, {"detail": approval.REFUSED})
+
+
+def test_a_chunked_body_over_the_bound_is_422(signed_in: TestClient) -> None:
+    # No Content-Length: the bound holds as the chunks arrive (review finding T12 of #54).
+    def chunks() -> Iterator[bytes]:
+        yield b'{"token": "'
+        for _ in range(4):
+            yield b"A" * 512
+        yield b'"}'
+
+    response = signed_in.post(REDEEM, content=chunks(), headers=JSON)
+    assert "content-length" not in response.request.headers
+    assert (response.status_code, response.json()) == (422, {"detail": proposals.INVALID})
 
 
 def test_approve_reads_no_body(signed_in: TestClient) -> None:
@@ -384,15 +459,45 @@ def test_every_refusal_is_the_same_409(signed_in: TestClient, fake_gate: type[Fa
     "error", [psycopg.OperationalError("down"), psycopg.errors.AdminShutdown("shutdown")]
 )
 def test_a_database_that_does_not_answer_is_503(
-    signed_in: TestClient, fake_gate: type[FakeGate], error: Exception
+    monkeypatch: pytest.MonkeyPatch, fake_gate: type[FakeGate], error: Exception
 ) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    test_client = client(
+        create_app(dev_settings(monkeypatch), bind_host=LOOPBACK, tracer_provider=provider)
+    )
+    login(test_client)
     fake_gate.raises = error
+    for send in (
+        lambda: test_client.get(LIST),
+        lambda: test_client.post(APPROVE, headers=ORIGIN),
+        lambda: redeem(test_client),
+    ):
+        exporter.clear()
+        response = send()
+        assert (response.status_code, response.json()) == (503, {"detail": proposals.NO_DATABASE})
+        # Named on the span as the ask route names it (review finding T9 of #54).
+        names = {f"GET {LIST}", f"POST {proposals.APPROVE_ROUTE}", f"POST {proposals.REDEEM_ROUTE}"}
+        [server] = [span for span in exporter.get_finished_spans() if span.name in names]
+        attributes = dict(server.attributes or {})
+        assert attributes[f"{branding.SLUG}.loop.error"] == "database", attributes
+        assert f"{branding.SLUG}.loop.error_cause" not in attributes
+
+
+def test_any_other_failure_is_the_apps_fixed_500(
+    signed_in: TestClient, fake_gate: type[FakeGate]
+) -> None:
+    # A store's failure propagates to the app's handler: one fixed text, nothing of the
+    # error (review finding T12 of #54).
+    fake_gate.raises = RuntimeError(f"{CANARY} {TOKEN}")
     for response in (
         signed_in.get(LIST),
         signed_in.post(APPROVE, headers=ORIGIN),
         redeem(signed_in),
     ):
-        assert (response.status_code, response.json()) == (503, {"detail": proposals.NO_DATABASE})
+        assert (response.status_code, response.text) == (500, "Internal Server Error")
+        assert CANARY not in response.text and TOKEN not in response.text
 
 
 @pytest.mark.parametrize("reason", ["foreign_row", "not_idle"])

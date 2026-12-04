@@ -1069,7 +1069,7 @@ Amended (2026-12-04, M1 PR 15): X3, PR 14's handover, decided by the agent as a 
     - a database that does not answer is 503, `database unavailable`;
     - a guard is 500, `the request failed`, named on the span (`sitrep.loop.error` `guard`, with its reason) as the ask route names its own.
   - **The answers:** approve gives `{token, expires_at}` and redeem `{state: "done", result_id}`, as the contract says. `expires_at` and `created_at` are ISO 8601 with their offset. No route logs, and no span carries the token or a proposal's arguments.
-  - **One click approves and redeems.** The token stays in the page's memory between the two calls only, and never reaches the page's text. A redeem that fails for another reason than 409 keeps the token for one more try; a 409 drops it.
+  - **One click approves and redeems.** The token stays in the page's memory between the two calls only, and never reaches the page's text. When a redeem fails for another reason than 409, the page keeps the token and the button tries again with it. A 409 drops it.
   - **The panel shows what is hidden** (threat-model path 4: "PR 15's approval view must show them"). In every stored argument, each of these characters is shown as a marker such as `[U+202E]`:
     - control and format characters (bidi controls, zero-width characters and tags among them);
     - private-use, unassigned and surrogate code points;
@@ -1081,11 +1081,27 @@ Amended (2026-12-04, M1 PR 15): X3, PR 14's handover, decided by the agent as a 
 - **Files beyond the list above:**
   - `app/harness/approval.py` and `app/db/queries.py`: `pending()`, `LIST_PROPOSALS`, and the age limit in `APPROVE`;
   - `app/main.py`: the routes mounted;
-  - ADR 0011: the block and a Sources line;
+  - ADR 0011: the block, a Sources line, and in the review round a Decision line, Status and "Harder";
   - the threat model's path 4, the runbook and the README;
-  - `tests/test_approval_scope.py`: `app/api/proposals.py` in `CALLERS`, as its docstring says. One more line, by Timur's decision of 2026-12-04: T13's test empties `CALLERS` before its first assertion, which needs the file outside it, then sets it to the route as before;
+  - `tests/test_approval_scope.py`, by Timur's two decisions of 2026-12-04:
+    - his instruction for this PR: `app/api/proposals.py` in `CALLERS`, as the test's docstring says;
+    - his answer when asked: T13's test empties `CALLERS` before its first assertion, which needs the file outside it, then sets it to the route as before;
   - `tests/test_ui_page.py`: the scan's request and element rules, and the panel's markup;
   - `tests/test_docs.py`.
+- **The review round of #54 (2026-12-04),** derived by the agent from the reviews, for Timur to confirm:
+  - **No list when the turn stopped early** (finding X4). A stop other than `end_turn` leaves the answer empty, so no finished answer explains the proposals. The page lists none of them, asks no list, and says why. They expire unapproved. This extends X3 as proposed above.
+  - **The panel as a review control** (findings X1 to X3):
+    - every value sits in a frame of its own, clipped to its field;
+    - a body or notes scrolls in a box of its own;
+    - right above Approve, a summary names what it stores and for whom: a draft's recipients again, or a follow-up's mandate;
+    - U+2800 is a marker too;
+    - so is a plain space a reader cannot count: every space in a recipient, and elsewhere one at a line's end or in a run.
+  - **Not marked, and stated as residuals in path 4:** homoglyphs, right-to-left letters and combining marks (clipped, not marked). A recipient that is a display name, a list or a lookalike stays M2's, with the allowlist (finding X5). `approve()` accepts any pending proposal of the advisor younger than 10 minutes: X3 is the page's rule, and binding a proposal to its request is M2's (finding X8).
+  - **The list's bound** (findings S6 and X11). `LIMIT 50` is taken before the gate's checks, so a row the list leaves out counts toward it. A proposal pushed past the bound is not listed, which fails closed, and the panel says it cannot be listed.
+  - **The page's messages** (S7, X10):
+    - an approve whose answer the page cannot read says the proposal may be approved but cannot be stored from here;
+    - a refusal after a failed redeem says the earlier try may have stored it.
+  - **`approve()` checks the stored call's hash, not the registry** (finding X9). A call only the registry would refuse gets a token, which `redeem()` refuses; it has no effect.
 
 ## PR 16 — Recorded runs and evals v1
 

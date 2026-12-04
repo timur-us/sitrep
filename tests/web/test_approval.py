@@ -8,14 +8,17 @@ dev login's checks and the page. Chromium resolves no name and reaches no addres
 127.0.0.1 (tests/web/conftest.py).
 
 - The demo advisor signs in, asks in the page, and sees the proposal in the panel, as
-  stored: every one of the three recipients, the subject and the body. One click on
-  Approve sends approve, then redeem, from the page's own origin; the page says the draft
-  is stored, and the database holds it, with the stored recipients, as `untrusted`. The
-  token is in neither the page's text nor any later answer. A second redeem with the
-  same token, sent from the page, is refused with the one 409. No CSP violation fires
-  and no request leaves the origin.
+  stored: every one of the three recipients, the subject and the body, and the summary
+  above Approve names all three. One click on Approve sends approve, then redeem, from
+  the page's own origin; the page says the draft is stored, and the database holds it,
+  with the stored recipients, as `untrusted`. The token is not in the document, and the
+  list asked afterwards holds neither it nor the proposal. A second redeem with the same
+  token, sent from the page, is refused with the one 409. No CSP violation fires and no
+  request leaves the origin.
 - Another advisor asks the same: the model proposes a draft to the demo advisor's
-  mandate, the gate stores nothing (`unknown_mandate`), and the panel stays hidden.
+  mandate, the gate stores nothing (`unknown_mandate`), and the panel stays hidden. This
+  one is a guard, and passes without the panel too (review finding T3 of #54): the first
+  test is its control, where the same server's proposal is listed.
 
 The rows the test makes are deleted afterwards, as tests/db/test_ask.py does; a `make
 load` would delete them too.
@@ -127,7 +130,8 @@ def test_the_advisor_approves_a_draft_in_the_page(
     item = items.nth(0)
     call = stored_call(pid)
     assert call["arguments"] == DRAFT
-    assert item.locator(".recipient").all_text_contents() == call["arguments"]["to"]
+    assert item.locator(".to .recipient").all_text_contents() == call["arguments"]["to"]
+    assert item.locator(".summary .recipient").all_text_contents() == call["arguments"]["to"]
     assert len(call["arguments"]["to"]) == 3
     assert item.locator(".subject .value").text_content() == DRAFT["subject"]
     assert item.locator(".body .value").text_content() == DRAFT["body"]
@@ -157,7 +161,10 @@ def test_the_advisor_approves_a_draft_in_the_page(
     assert drafts == [
         (result_id, DRAFT["mandate_id"], DRAFT["to"], DRAFT["subject"], DRAFT["body"], "untrusted")
     ]
-    assert token not in (page.locator("html").text_content() or "")
+    # Nowhere in the document (review finding T10), nor in the list asked afterwards.
+    assert token not in page.content()
+    listed = page.evaluate("async () => (await fetch('/api/proposals')).text()")
+    assert pid not in listed and token not in listed
 
     # A second redeem with the same token, from the page itself, is refused.
     status, body = page.evaluate(SECOND_REDEEM, [f"/api/proposals/{pid}/redeem", token])
