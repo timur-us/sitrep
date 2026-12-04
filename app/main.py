@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from opentelemetry.sdk.trace import TracerProvider
 
-from app.api import ask, mandates
+from app.api import ask, mandates, proposals
 from app.config import branding
 from app.config.settings import LOOPBACK, Settings
 from app.db import session
@@ -122,6 +122,8 @@ def create_app(
     # Always mounted: without a login (the shim off, Entra ID not before M3) it answers 401.
     mandates.mount(app)
     ask.mount(app, settings, model_client=model_client, embedder=embedder, clock=clock, today=today)
+    # The proposal routes (M1 PR 15): the panel's list, approve and redeem.
+    proposals.mount(app, settings)
 
     # The dev login (ADR 0009): only for exactly "1", and only when the entry point binds
     # exactly 127.0.0.1 (it has refused every other host by then). Imported here, not at

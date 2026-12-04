@@ -16,12 +16,16 @@ its sha256.
   canonical call {tool, mandate_id, arguments} as sorted-key, compact JSON text, with its
   sha256, under a random id (PROPOSAL_ID's shape), pending.
 - **approve(advisor, proposal_id)** moves the advisor's pending proposal to approved, once,
-  if its stored call still hashes to its call_sha256. It draws TOKEN_BYTES random bytes
-  (secrets.token_urlsafe), returns the token with its expiry once, and stores only the
-  token's sha256, the call's sha256 as it stands (bound_sha256: the binding) and the
-  expiry, TTL_SECONDS on the database's clock. Only the advisor's UI session reaches it
-  (PR 15's route, with the login and the exact Origin); tests/test_approval_scope.py keeps
-  every tool, the loop and the runners from the names approve and redeem.
+  if its stored call still hashes to its call_sha256 and it was stored less than
+  PENDING_SECONDS ago (X3, M1 PR 15: a pending proposal expires as a token does). It draws
+  TOKEN_BYTES random bytes (secrets.token_urlsafe), returns the token with its expiry
+  once, and stores only the token's sha256, the call's sha256 as it stands (bound_sha256:
+  the binding) and the expiry, TTL_SECONDS on the database's clock. Only the advisor's UI
+  session reaches it (app/api/proposals.py, M1 PR 15, with the login and the exact
+  Origin); tests/test_approval_scope.py keeps every tool, the loop and the runners from
+  the names approve and redeem. It checks the call's hash, not the registry: a call only
+  the registry would refuse gets a token, which redeem() then refuses (review finding X9
+  of #54).
 - **redeem(advisor, proposal_id, token)** refuses a token or a proposal id of another
   shape before any statement. Then, in one advisor transaction: one UPDATE ... RETURNING
   moves approved to done if the token's hash is the stored one and unexpired (Read
@@ -30,21 +34,28 @@ its sha256.
   mandate, and validate again through the registry. Only that stored call runs, through
   the tool's handler (app/harness/handlers.py, proposal_handlers()), in the same
   transaction: a failure rolls the redeem back with it, and the token redeems later.
+- **pending(advisor)**, the panel's list (X3, M1 PR 15): the advisor's own pending
+  proposals stored less than PENDING_SECONDS ago, newest first, at most LISTED, each with
+  its stored arguments and when it was stored. A proposal approve() or redeem() would
+  refuse is left out: an id of another shape, or a call that does not hash to its
+  call_sha256 or would not pass redeem()'s checks. An approved proposal is not listed (its
+  token went to the page once), nor a done one.
 
 Every refusal is ApprovalRefused(REFUSED): the same message for a second redeem, an
 expired, wrong or shapeless token, an unknown proposal, another advisor's (not found under
-row-level security) and a call changed after approval. It is raised outside any except
-block, so it carries no cause. A row of another advisor that reached the gate anyway is a
-GuardError ("foreign_row"), a broken boundary; a database that does not answer is
-psycopg's OperationalError. A handler's other failures propagate as they are.
+row-level security), one past the age limit and a call changed after approval. It is
+raised outside any except block, so it carries no cause. A row of another advisor that
+reached the gate anyway is a GuardError ("foreign_row"), a broken boundary; a database
+that does not answer is psycopg's OperationalError. A handler's other failures propagate
+as they are.
 
 The token is never logged, traced, shown to the model or kept: Approval's repr leaves it
-out, and only its hash is stored. A Proposal's repr leaves out its arguments, which are
-client data. The gate logs nothing (CLAUDE.md rule 10).
+out, and only its hash is stored. The reprs of a Proposal and of a Pending leave out
+their arguments, which are client data. The gate logs nothing (CLAUDE.md rule 10).
 
 What it does not hold against: SQL injection as the app role, which may update a
 proposal's state or write a draft directly, and a superuser (ADR 0011, "Harder"); the
-panel the advisor approves in (PR 15) is the real control of what is approved.
+panel the advisor approves in (M1 PR 15) is the real control of what is approved.
 """
 
 from __future__ import annotations
@@ -78,6 +89,7 @@ __all__ = [
     "ApprovalGate",
     "ApprovalRefused",
     "Gate",
+    "Pending",
     "Proposal",
     "Redeemed",
     "canonical",
@@ -95,6 +107,10 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 PROPOSAL_ID = re.compile(r"[0-9a-f]{32}")
 CALL_KEYS = frozenset({"tool", "mandate_id", "arguments"})
 REFUSED = "the approval does not hold"
+# X3 (M1 PR 15): a pending proposal is listed and approvable this long after it was
+# stored, on the database's clock (ADR 0011's block), and the list holds at most LISTED.
+PENDING_SECONDS = 600
+LISTED = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +132,20 @@ class Redeemed:
     result_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """A pending proposal as the panel lists it (M1 PR 15): its id, tool and mandate, the
+    stored arguments, its state and when it was stored. The arguments are client data:
+    in no repr."""
+
+    proposal_id: str
+    tool: str
+    mandate_id: str
+    arguments: Mapping[str, Any] = field(repr=False)
+    state: str
+    created_at: datetime.datetime
+
+
 class ApprovalRefused(Exception):
     """A token that does not approve this call, for this advisor, now. Fail closed; the
     message is REFUSED, whatever the reason."""
@@ -132,6 +162,8 @@ class ApprovalGate(Protocol):
     def approve(self, advisor: VerifiedAdvisor, proposal_id: str) -> Approval: ...
 
     def redeem(self, advisor: VerifiedAdvisor, proposal_id: str, token: str) -> Redeemed: ...
+
+    def pending(self, advisor: VerifiedAdvisor) -> list[Pending]: ...
 
 
 def canonical(tool: str, mandate_id: str, arguments: Mapping[str, Any]) -> str:
@@ -206,7 +238,9 @@ class Gate:
             raise ApprovalRefused()
         token = secrets.token_urlsafe(TOKEN_BYTES)
         with advisor_transaction(self._pool, advisor) as conn:
-            rows = conn.execute(queries.APPROVE, (_sha256(token), TTL_SECONDS, proposal_id))
+            rows = conn.execute(
+                queries.APPROVE, (_sha256(token), TTL_SECONDS, proposal_id, PENDING_SECONDS)
+            )
             found = _own(advisor, rows.fetchall())
             # One row or none: the key is (advisor_id, id), and the policy shows one advisor.
         if len(found) != 1:
@@ -232,11 +266,33 @@ class Gate:
             result_id = handler(conn, advisor.advisor_id, proposal_id, call.arguments)
         return Redeemed(call=call, result_id=result_id)
 
+    def pending(self, advisor: VerifiedAdvisor) -> list[Pending]:
+        """The panel's list (X3, M1 PR 15); see the module docstring."""
+        advisor = _advisor(advisor)
+        with advisor_transaction(self._pool, advisor) as conn:
+            rows = conn.execute(queries.LIST_PROPOSALS, (PENDING_SECONDS, LISTED)).fetchall()
+            found = _own(advisor, rows)
+        listed = []
+        for _, proposal_id, tool, mandate_id, text, sha, state, created_at in found:
+            if type(proposal_id) is not str or not PROPOSAL_ID.fullmatch(proposal_id):
+                continue
+            if self._checked(tool, mandate_id, text, sha) is None:
+                continue
+            arguments = json.loads(text)["arguments"]
+            listed.append(Pending(proposal_id, tool, mandate_id, arguments, state, created_at))
+        return listed
+
     def _stored(self, rows: list[tuple[Any, ...]]) -> ValidCall | None:
         """The stored call of redeem()'s one row, validated again; None if anything about
         it does not hold."""
         _, tool, mandate_id, text, bound = rows[0]
-        if type(text) is not str or _sha256(text) != bound:
+        return self._checked(tool, mandate_id, text, bound)
+
+    def _checked(self, tool: Any, mandate_id: Any, text: Any, sha: Any) -> ValidCall | None:
+        """The stored call text, validated again as redeem() runs it, if it hashes to sha
+        (the bound hash at a redeem, call_sha256 for the list); None if anything about it
+        does not hold."""
+        if type(text) is not str or _sha256(text) != sha:
             return None
         try:
             stored = json.loads(text)

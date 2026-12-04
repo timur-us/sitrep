@@ -11,6 +11,10 @@ It records every request it receives, and runs an optional hook at the start of 
 call, from the thread the loop runs in: the pool's state, a nested request or the clock
 can be checked or moved there. The tests in tests/web start it in the app's own process
 (tests/web/ask_server.py), so it imports nothing but app/ and the standard library.
+
+ProposingModel (M1 PR 15) asks for one draft_email or create_followup call in every ask,
+then answers once the loop gave it the proposal's receipt: the proposal routes and the
+panel get a stored proposal through the real ask.
 """
 
 from __future__ import annotations
@@ -117,3 +121,31 @@ class EchoModel:
     def seen(self) -> str:
         """Everything the model was sent, as one text (for boundary assertions)."""
         return repr(self.calls)
+
+
+class ProposingModel:
+    """Proposes one call of `tool` with `arguments` in its first reply, then answers
+    `answer` once the loop gave it the proposal's receipt (M1 PR 15). Every ask proposes
+    again, so one app serves many; it records each request it receives."""
+
+    def __init__(
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        *,
+        answer: str = "The proposal awaits your approval in the page.",
+        model: str = DEFAULT_MODEL,
+    ) -> None:
+        self.tool = tool
+        self.arguments = dict(arguments)
+        self.answer = answer
+        self.model = model
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **request: Any) -> dict[str, Any]:
+        self.calls.append(copy.deepcopy(request))
+        if not tool_results(request["messages"]):
+            return reply(
+                tool_use("tu_1", self.tool, copy.deepcopy(self.arguments)), stop="tool_use"
+            )
+        return reply(text(self.answer), model=self.model)

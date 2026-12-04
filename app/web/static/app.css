@@ -96,6 +96,8 @@ button:disabled {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
+  /* Stacked combining marks stay inside the box (M1 PR 15, review finding X15). */
+  overflow: hidden;
 }
 
 .stop {
@@ -105,6 +107,7 @@ button:disabled {
 .citations li {
   margin-bottom: 0.25rem;
   overflow-wrap: anywhere;
+  overflow: hidden;
 }
 
 .citations span {
@@ -144,4 +147,81 @@ button:disabled {
   margin: 0;
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
+}
+
+/* The proposals panel (M1 PR 15): every stored argument as written, in a frame, line
+   breaks kept, long tokens wrapped, its direction isolated, and clipped to its own field,
+   so stacked combining marks cannot paint over another field (review finding X2; marks
+   past the second on one letter are markers, app.js). A body or notes is shown whole, never
+   in a box that could hide its end (finding X13); the summary right above Approve keeps
+   the button's meaning next to it (finding X1). A recipient is shown in its stored order,
+   left to right whatever its letters, so no right-to-left letter can reorder an address. */
+#proposals-status:empty {
+  display: none;
+}
+
+.proposals li {
+  margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.proposals .tool,
+.proposals .field,
+.proposals .recipient,
+.proposals .summary,
+.proposals .outcome {
+  display: block;
+}
+
+.proposals .field,
+.proposals .recipient,
+.proposals .summary {
+  overflow: hidden;
+}
+
+.proposals .tool {
+  font-weight: 600;
+}
+
+.proposals .label {
+  margin-right: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.proposals .value {
+  display: block;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.proposals .recipient {
+  margin-left: 1rem;
+  font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+.proposals .summary {
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+
+/* A character that does not show, as its code point in a frame. */
+.proposals .invisible {
+  padding: 0 0.15rem;
+  border: 1px solid currentColor;
+  border-radius: 0.2rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.proposals button {
+  margin-top: 0.5rem;
 }

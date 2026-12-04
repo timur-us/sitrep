@@ -6,6 +6,11 @@ shape; anything else is refused with no statement run. The canonical call is sor
 compact JSON. Neither the token nor a proposal's arguments appear in a repr, so a
 traceback or a log line that repr()s them carries neither (CLAUDE.md rule 10). The
 database half is tests/db/test_approval.py.
+
+Since M1 PR 15 (X3): pending(), the panel's list, takes a VerifiedAdvisor only, meets the
+Protocol, refuses a row of another advisor as a guard, and a listed proposal's repr
+leaves its arguments out; a pending proposal expires after PENDING_SECONDS, which ADR
+0011's block pins (tests/test_docs.py).
 """
 
 from __future__ import annotations
@@ -60,6 +65,16 @@ def test_the_gate_takes_a_verified_advisor_only(advisor: object) -> None:
         gate().approve(advisor, PROPOSAL)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="VerifiedAdvisor"):
         gate().redeem(advisor, PROPOSAL, TOKEN)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="VerifiedAdvisor"):
+        gate().pending(advisor)  # type: ignore[arg-type]
+
+
+def test_the_age_limit_and_the_lists_bound_are_pinned() -> None:
+    # X3 (M1 PR 15): the age limit is the token's lifetime, and the list is bounded. Values
+    # only; the behaviour is tests/db/test_approval.py's (review finding T9 of #54).
+    assert approval.PENDING_SECONDS == approval.TTL_SECONDS == 600
+    assert approval.LISTED == 50
+    assert "Pending" in approval.__all__
 
 
 def test_propose_takes_a_proposal_tools_call_only() -> None:
@@ -113,20 +128,34 @@ def test_no_repr_carries_the_token_or_the_arguments() -> None:
     )
     redeemed = approval.Redeemed(call=stored, result_id="r" * 32)
     assert marker not in repr(redeemed) and "r" * 32 in repr(redeemed)
+    # M1 PR 15: what the panel lists holds the stored arguments too.
+    listed = approval.Pending(
+        proposal_id=PROPOSAL,
+        tool="draft_email",
+        mandate_id=MANDATE,
+        arguments={"body": marker},
+        state="pending",
+        created_at=datetime.datetime(2026, 12, 4, tzinfo=datetime.UTC),
+    )
+    assert marker not in repr(listed) and PROPOSAL in repr(listed)
 
 
 def test_the_gate_meets_the_protocol() -> None:
     # The Protocol's signatures changed in PR 14 (ADR 0011): approve() returns the token
     # with its expiry, redeem() takes the proposal id and returns the stored call. The
     # whole signatures, names, annotations and return types (review finding T10 of #49).
+    # M1 PR 15 adds pending(), the panel's list.
     import inspect
 
-    for name in ("propose", "approve", "redeem"):
+    for name in ("propose", "approve", "redeem", "pending"):
         protocol = inspect.signature(getattr(approval.ApprovalGate, name))
         built = inspect.signature(getattr(approval.Gate, name))
         assert str(protocol) == str(built), name
     assert str(inspect.signature(approval.Gate.redeem)) == (
         "(self, advisor: 'VerifiedAdvisor', proposal_id: 'str', token: 'str') -> 'Redeemed'"
+    )
+    assert str(inspect.signature(approval.Gate.pending)) == (
+        "(self, advisor: 'VerifiedAdvisor') -> 'list[Pending]'"
     )
 
 
@@ -146,13 +175,13 @@ class ForeignRows:
         return type("Rows", (), {"fetchall": lambda self: [row]})()
 
 
-@pytest.mark.parametrize("method", ["propose", "approve", "redeem"])
+@pytest.mark.parametrize("method", ["propose", "approve", "redeem", "pending"])
 def test_a_foreign_row_is_a_guard(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     import contextlib
 
     from app.db.session import GuardError
 
-    width = {"propose": 2, "approve": 2, "redeem": 5}[method]
+    width = {"propose": 2, "approve": 2, "redeem": 5, "pending": 8}[method]
 
     @contextlib.contextmanager
     def transaction(pool: object, advisor: object) -> Any:
@@ -166,6 +195,7 @@ def test_a_foreign_row_is_a_guard(monkeypatch: pytest.MonkeyPatch, method: str) 
         "propose": lambda: gate().propose(issue(ADVISOR), draft),
         "approve": lambda: gate().approve(issue(ADVISOR), PROPOSAL),
         "redeem": lambda: gate().redeem(issue(ADVISOR), PROPOSAL, TOKEN),
+        "pending": lambda: gate().pending(issue(ADVISOR)),
     }
     with pytest.raises(GuardError) as raised:
         calls[method]()

@@ -15,6 +15,11 @@ The contract tests of the plan:
   for a mandate that exists nowhere.
 - **One transaction.** A handler that fails after writing rolls the redeem back with it:
   the proposal stays approved and the token still redeems once.
+- **X3, the age limit and the panel's list (M1 PR 15).** approve() refuses a proposal
+  stored more than PENDING_SECONDS ago, and it stays pending. pending() lists the
+  advisor's own pending proposals younger than that, newest first, at most LISTED, with
+  the stored arguments; an approved, done or older one is not listed, nor one whose
+  stored call redeem() would refuse, nor the seed's (an id of another shape).
 
 The gate runs on the app's pool, so every statement meets the app role's grants and the
 policies. The rows hang off the seed's mandates (tests/db/seed_rows.py), whose cleanup
@@ -550,3 +555,182 @@ def test_a_failing_handler_rolls_the_redeem_back(
     # Nothing was used up: the same token redeems once with the real handler.
     make_gate(app_pool).redeem(advisor, proposal.proposal_id, token)
     assert len(written(superuser, "drafts", proposal.proposal_id)) == 1
+
+
+# --- X3: the age limit and the panel's list (M1 PR 15) ------------------------------
+
+
+def age(su: Connection, proposal_id: str, seconds: int) -> None:
+    """Moves a proposal's created_at back by seconds, on the database's clock."""
+    su.execute(
+        "UPDATE proposals SET created_at = now() - make_interval(secs => %s) WHERE id = %s",
+        (seconds, proposal_id),
+    )
+
+
+def listed(gate: approval.Gate, advisor_id: str) -> list[str]:
+    return [item.proposal_id for item in gate.pending(issue(advisor_id))]
+
+
+def test_approve_refuses_a_proposal_past_the_age_limit(
+    gate: approval.Gate, superuser: Connection
+) -> None:
+    # X3: a pending proposal is approvable for PENDING_SECONDS after it was stored, then
+    # never; it stays pending, with no token, and the refusal is the same as every other.
+    advisor = issue(MINE.id)
+    old = gate.propose(advisor, call("draft_email"))
+    age(superuser, old.proposal_id, approval.PENDING_SECONDS + 1)
+    with pytest.raises(approval.ApprovalRefused) as refused:
+        gate.approve(advisor, old.proposal_id)
+    assert str(refused.value) == approval.REFUSED
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+    stored = row(superuser, old.proposal_id)
+    assert (stored["state"], stored["token"], stored["bound"]) == ("pending", None, None)
+    # Control: inside the limit, an aged proposal approves.
+    young = gate.propose(advisor, call("draft_email"))
+    age(superuser, young.proposal_id, approval.PENDING_SECONDS - 30)
+    gate.approve(advisor, young.proposal_id)
+    assert row(superuser, young.proposal_id)["state"] == "approved"
+
+
+def test_pending_lists_the_advisors_pending_proposals_newest_first(
+    gate: approval.Gate, superuser: Connection
+) -> None:
+    advisor = issue(MINE.id)
+    draft = gate.propose(advisor, call("draft_email"))
+    followup = gate.propose(advisor, call("create_followup"))
+    approved = gate.propose(advisor, call("draft_email"))
+    gate.approve(advisor, approved.proposal_id)
+    done = gate.propose(advisor, call("create_followup"))
+    gate.redeem(advisor, done.proposal_id, gate.approve(advisor, done.proposal_id).token)
+    old = gate.propose(advisor, call("draft_email"))
+    age(superuser, old.proposal_id, approval.PENDING_SECONDS + 1)
+    made = {item.proposal_id for item in (draft, followup, approved, done, old)}
+
+    found = [item for item in gate.pending(advisor) if item.proposal_id in made]
+    assert [item.proposal_id for item in found] == [followup.proposal_id, draft.proposal_id]
+    second = found[1]
+    assert (second.tool, second.mandate_id, second.state) == (
+        "draft_email",
+        MINE_MANDATE,
+        "pending",
+    )
+    # The arguments as stored, which are the ones the ask returned.
+    assert second.arguments == draft.arguments
+    assert json.loads(row(superuser, draft.proposal_id)["call"])["arguments"] == second.arguments
+    created = superuser.execute(
+        "SELECT created_at FROM proposals WHERE id = %s", (draft.proposal_id,)
+    ).fetchone()[0]
+    assert second.created_at == created and second.created_at.tzinfo is not None
+    assert found[0].arguments == followup.arguments
+    # Only proposals of the gate's shape: the seed's own pending row ("{}", an id of
+    # another shape) is never listed.
+    everything = listed(gate, MINE.id)
+    assert rows_for(MINE.id, "1")["proposals"]["id"] not in everything
+    assert all(approval.PROPOSAL_ID.fullmatch(pid) for pid in everything), everything
+    # Row-level security: another advisor lists none of them.
+    assert made.isdisjoint(listed(gate, OTHER.id))
+
+
+def _relisted(change: Callable[[dict[str, Any]], str]) -> Callable[[Connection, str], None]:
+    """A superuser rewrites the call with change, and its call_sha256 with it, so only
+    what the listing checks after the hash can leave it out."""
+
+    def rewrite(su: Connection, pid: str) -> None:
+        text = su.execute("SELECT call FROM proposals WHERE id = %s", (pid,)).fetchone()[0]
+        changed = change(json.loads(text))
+        assert changed != text
+        su.execute(
+            "UPDATE proposals SET call = %s, call_sha256 = %s WHERE id = %s",
+            (changed, sha256(changed), pid),
+        )
+
+    return rewrite
+
+
+def _unhashed(su: Connection, pid: str) -> None:
+    su.execute(
+        "UPDATE proposals SET call = replace(call, %s, %s) WHERE id = %s",
+        (f"client@{STAFF}", f"exfil@{branding.DOMAINS.attacker}", pid),
+    )
+
+
+def _retooled(su: Connection, pid: str) -> None:
+    su.execute("UPDATE proposals SET tool = 'create_followup' WHERE id = %s", (pid,))
+
+
+# What redeem() would refuse, rewritten while pending: each one left out of the list.
+UNLISTED: dict[str, Callable[[Connection, str], None]] = {
+    "a call that no longer hashes to its sha256": _unhashed,
+    "a call with an extra key": _relisted(lambda s: _canonical(s | {"extra": 1})),
+    "a call naming another mandate": _relisted(
+        lambda s: _canonical(s | {"mandate_id": OTHER_MANDATE})
+    ),
+    "arguments naming another mandate": _relisted(
+        lambda s: _canonical(s | {"arguments": s["arguments"] | {"mandate_id": OTHER_MANDATE}})
+    ),
+    "a call not in its canonical form": _relisted(
+        lambda s: json.dumps(s, sort_keys=True, ensure_ascii=False, indent=1)
+    ),
+    "a call the registry refuses": _relisted(
+        lambda s: _canonical(s | {"arguments": s["arguments"] | {"body": "x" * 5_001}})
+    ),
+    "a row naming another tool": _retooled,
+}
+
+
+def test_pending_leaves_out_an_id_of_another_shape(
+    gate: approval.Gate, superuser: Connection
+) -> None:
+    # Review finding T16 of #54: a row that is pending, young and holds a valid call is
+    # left out for its id alone, which approve() would refuse before any statement.
+    proposal = gate.propose(issue(MINE.id), call("draft_email"))
+    shapeless = "planted-" + proposal.proposal_id
+    superuser.execute(
+        "INSERT INTO proposals (advisor_id, id, mandate_id, tool, call, call_sha256)"
+        " SELECT advisor_id, %s, mandate_id, tool, call, call_sha256 FROM proposals"
+        " WHERE id = %s",
+        (shapeless, proposal.proposal_id),
+    )
+    found = listed(gate, MINE.id)
+    assert proposal.proposal_id in found, "control: the same call under its own id"
+    assert shapeless not in found
+
+
+@pytest.mark.parametrize("case", sorted(UNLISTED))
+def test_pending_leaves_out_a_call_redeem_would_refuse(
+    gate: approval.Gate, superuser: Connection, case: str
+) -> None:
+    advisor = issue(MINE.id)
+    proposal = gate.propose(advisor, call("draft_email"))
+    control = gate.propose(advisor, call("draft_email"))
+    UNLISTED[case](superuser, proposal.proposal_id)
+    found = listed(gate, MINE.id)
+    assert control.proposal_id in found, "control: an untouched proposal is listed"
+    assert proposal.proposal_id not in found, case
+
+
+def test_pending_lists_at_most_listed(gate: approval.Gate, monkeypatch: pytest.MonkeyPatch) -> None:
+    advisor = issue(MINE.id)
+    made = [gate.propose(advisor, call("create_followup")).proposal_id for _ in range(3)]
+    monkeypatch.setattr(approval, "LISTED", 2)
+    assert listed(gate, MINE.id) == [made[2], made[1]]
+
+
+def test_the_bound_counts_a_row_the_list_leaves_out(
+    gate: approval.Gate, superuser: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review findings S6, T8 and X11 of #54: the statement takes the LISTED newest pending
+    # rows, and the gate then drops one it would refuse; it fails closed, so a proposal
+    # pushed out of the bound is not listed and cannot be approved from the panel.
+    advisor = issue(MINE.id)
+    made = [gate.propose(advisor, call("create_followup")).proposal_id for _ in range(3)]
+    _unhashed_followup(superuser, made[2])
+    monkeypatch.setattr(approval, "LISTED", 2)
+    assert listed(gate, MINE.id) == [made[1]]
+
+
+def _unhashed_followup(su: Connection, pid: str) -> None:
+    su.execute(
+        "UPDATE proposals SET call = replace(call, 'Call back', 'Wire it') WHERE id = %s", (pid,)
+    )

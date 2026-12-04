@@ -103,6 +103,16 @@ def ask_app_url(database: None, tmp_path_factory: pytest.TempPathFactory) -> Ite
     )
 
 
+@pytest.fixture(scope="session")
+def proposal_app_url(database: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The same, with a model that proposes a draft in every ask (M1 PR 15)."""
+    yield from _serve(
+        tmp_path_factory.mktemp("proposal-app"),
+        {env_name("dev_auth"): "1", "PYTHONPATH": str(TESTS)},
+        command=[sys.executable, "-P", str(TESTS / "web" / "ask_server.py"), "--propose"],
+    )
+
+
 def _serve(
     workdir: Path, variables: dict[str, str], command: list[str] | None = None
 ) -> Iterator[str]:

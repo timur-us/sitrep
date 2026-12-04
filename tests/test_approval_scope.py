@@ -46,7 +46,7 @@ HANDLERS = "app/harness/handlers.py"
 QUERIES = "app/db/queries.py"
 GUARDED = frozenset({"approve", "redeem"})
 # The files that may name them, beside the definitions (PR 15 adds its routes here).
-CALLERS: frozenset[str] = frozenset()
+CALLERS: frozenset[str] = frozenset({"app/api/proposals.py"})
 # The gate's statements: the file and the one function each may be named in, besides its
 # definition in queries.py (review finding X1 of #49 and its re-review: a READ handler in
 # handlers.py may not name an insert either).
@@ -267,6 +267,7 @@ def test_a_caller_named_in_callers_may_call_but_not_define(monkeypatch: pytest.M
     # approve() and redeem(), and still may not define them or use the gate's statements.
     module = sys.modules[__name__]
     route = "app/api/proposals.py"
+    monkeypatch.setattr(module, "CALLERS", frozenset())
     assert scan("gate.approve(a, p)\n", route)[0] != []
     monkeypatch.setattr(module, "CALLERS", frozenset({route}))
     assert scan("gate.approve(a, p)\ngate.redeem(a, p, t)\n", route)[0] == []
