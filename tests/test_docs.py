@@ -911,12 +911,15 @@ def test_planted_adr_0010_blocks() -> None:
 
 # ADR 0011 (M1 PR 2): the approval token's facts, as the ADR's one yaml block. PR 14 pins
 # app/harness/approval.py to the same block.
-ADR_0011_KEYS = ("token_bytes", "hash", "ttl_seconds", "single_use", "binding")
+ADR_0011_KEYS = ("token_bytes", "hash", "ttl_seconds", "single_use", "binding", "pending_seconds")
 # What a token is bound to: the advisor, the proposal, the tool, the mandate and the hash of
 # the canonical call {tool, mandate_id, arguments} (review findings spec-1 and sec-3).
 BINDING = ("advisor_id", "proposal_id", "tool", "mandate_id", "call_sha256")
 MIN_TOKEN_BYTES = 32  # 256 bits from secrets
 MAX_TTL_SECONDS = 600  # the plan's ten minutes is the ceiling
+# M1 PR 15 (X3): a pending proposal is approvable for this long after it was stored; ten
+# minutes, as the token, is the ceiling of the plan's amendment.
+MAX_PENDING_SECONDS = 600
 
 
 def adr_0011_problems(adr: str) -> list[str]:
@@ -943,6 +946,11 @@ def adr_0011_problems(adr: str) -> list[str]:
         problems.append(f"ttl_seconds: {ttl!r}, expected an int in 1..{MAX_TTL_SECONDS}")
     if facts["single_use"] is not True:
         problems.append(f"single_use: {facts['single_use']!r}, expected true")
+    pending = facts["pending_seconds"]
+    if type(pending) is not int or not 0 < pending <= MAX_PENDING_SECONDS:
+        problems.append(
+            f"pending_seconds: {pending!r}, expected an int in 1..{MAX_PENDING_SECONDS}"
+        )
     binding = facts["binding"]
     if not isinstance(binding, list):
         problems.append("binding: not a list")
@@ -979,6 +987,8 @@ def test_adr_0011_pins_the_gate() -> None:
     assert approval.TTL_SECONDS == facts["ttl_seconds"]
     assert approval.SINGLE_USE is facts["single_use"] is True
     assert list(approval.BINDING) == facts["binding"]
+    # M1 PR 15 (X3): the age limit of a pending proposal.
+    assert approval.PENDING_SECONDS == facts["pending_seconds"]
 
 
 GOOD_0011 = """\
@@ -988,6 +998,7 @@ hash: sha256
 ttl_seconds: 600
 single_use: true
 binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
+pending_seconds: 600
 ```
 """
 
@@ -1028,6 +1039,15 @@ def test_planted_adr_0011_blocks() -> None:
         assert adr_0011_problems(GOOD_0011.replace("single_use: true", f"single_use: {value}")) == [
             f"single_use: {yaml.safe_load(value)!r}, expected true"
         ], value
+    # X3 (M1 PR 15): a pending proposal's age limit, ten minutes at most.
+    for age in ("0", "-1", "601", "86400", "true", '"600"', "600.0"):
+        planted = GOOD_0011.replace("pending_seconds: 600", f"pending_seconds: {age}")
+        assert adr_0011_problems(planted) == [
+            f"pending_seconds: {yaml.safe_load(age)!r}, expected an int in 1..600"
+        ], age
+    assert adr_0011_problems(GOOD_0011.replace("pending_seconds: 600\n", "")) == [
+        "pending_seconds: not in the block"
+    ]
 
     # The binding: all five names, in a list.
     for name in BINDING:

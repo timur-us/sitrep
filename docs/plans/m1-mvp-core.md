@@ -1036,6 +1036,57 @@ Amended (2026-11-30, M1 PR 14, #49): derived by the agent while building and in 
 
 **Handover rows.** None beyond PR 14's. **Hours** 3.5.
 
+Amended (2026-12-04, M1 PR 15): X3, PR 14's handover, decided by the agent as a proposal for Timur before the build, with what follows from it. His merge of PR 15 confirms it, and his answers on PR 15 override it.
+- **X3, what the panel lists: the proposals of the answer on the page, and nothing else.**
+  - After an answer whose `proposals` is not empty, the page asks `GET /api/proposals` and lists those of the answer's ids that come back, in the answer's order, as stored.
+  - It never lists a proposal that the answer on the page did not return. That leaves out three kinds:
+    - one stored in a turn that later failed, which is in no response;
+    - one from an earlier question;
+    - one from another tab.
+  - A new question clears the panel. After a reload the panel stays empty until the next answer that proposes something.
+  - The reason is X3's risk: an injected proposal shown without the answer that explains it.
+- **X3, the age limit: a pending proposal expires after 10 minutes** (`PENDING_SECONDS = 600`, from `created_at` on the database's clock).
+  - `GET /api/proposals` lists the advisor's pending proposals younger than that, newest first, at most 50.
+  - `approve()` refuses an older one with the same 409, whatever page or process sends the request.
+  - Ten minutes matches the token's lifetime. Afterwards the advisor asks again, as ADR 0011 already says for an expired token.
+  - ADR 0011's block gains `pending_seconds: 600`, pinned to `approval.PENDING_SECONDS` by `tests/test_docs.py`.
+  - The page's rule keeps an unexplained proposal out of sight. The server's rule bounds how long any pending proposal can be approved, through the page or by any other request with the advisor's session and the exact Origin.
+- **Derived by the agent from X3 and ADR 0011, for Timur to confirm:**
+  - **The list holds pending proposals only.**
+    - An approved proposal's token went to the page once; a done one has run. So `state` is always `pending` in M1.
+    - A stored call that `redeem()` would refuse is left out. That covers a call that no longer hashes to its `call_sha256`, a call without exactly its three keys, one that does not round-trip to the same text, one the registry refuses, and an id of another shape. Such a proposal could not run anyway.
+    - The listing is the gate's (`Gate.pending()` in `app/harness/approval.py`, statement `LIST_PROPOSALS`), so it applies the same checks as `redeem()`.
+  - **The two POST routes check the Origin themselves,** besides the dev login's check. ADR 0011 asks for "an exact Origin (a missing one refused) whatever the login".
+    - The rule: exactly one `Origin` equal to `http://` plus one of the Hosts the app answers, and `Sec-Fetch-Site`, when sent, exactly `same-origin`; 403 otherwise.
+    - M3 sets the scheme with the Azure host.
+    - `GET /api/proposals` needs the login only, as `/api/mandates` does.
+  - **The requests:**
+    - approve reads no body;
+    - redeem takes exactly one `Content-Type: application/json`, at most 1 KiB as it arrives, and a JSON object of exactly `{token}`, a string of at most 128 characters;
+    - anything else is one fixed 422, `invalid request`.
+  - **The refusals:**
+    - every refusal of the gate, approve's and redeem's alike, is the same 409, `{"detail": "the approval does not hold"}`;
+    - a database that does not answer is 503, `database unavailable`;
+    - a guard is 500, `the request failed`, named on the span (`sitrep.loop.error` `guard`, with its reason) as the ask route names its own.
+  - **The answers:** approve gives `{token, expires_at}` and redeem `{state: "done", result_id}`, as the contract says. `expires_at` and `created_at` are ISO 8601 with their offset. No route logs, and no span carries the token or a proposal's arguments.
+  - **One click approves and redeems.** The token stays in the page's memory between the two calls only, and never reaches the page's text. A redeem that fails for another reason than 409 keeps the token for one more try; a 409 drops it.
+  - **The panel shows what is hidden** (threat-model path 4: "PR 15's approval view must show them"). In every stored argument, each of these characters is shown as a marker such as `[U+202E]`:
+    - control and format characters (bidi controls, zero-width characters and tags among them);
+    - private-use, unassigned and surrogate code points;
+    - line and paragraph separators, and any space but U+0020;
+    - default-ignorable characters, variation selectors among them.
+
+    A line break stays a line break in a draft's body and a follow-up's notes, and is a marker in every other field. Every recipient is listed on its own line, with their count.
+  - **One way out of the page.** `app.js` keeps a single `fetch`, inside `send()`. Its targets are `ASK`, `PROPOSALS`, or `proposalPath()`, which accepts a proposal id of 32 lower-case hex digits only. `tests/test_ui_page.py` pins all three, and the page may create `button` elements besides list items and spans.
+- **Files beyond the list above:**
+  - `app/harness/approval.py` and `app/db/queries.py`: `pending()`, `LIST_PROPOSALS`, and the age limit in `APPROVE`;
+  - `app/main.py`: the routes mounted;
+  - ADR 0011: the block and a Sources line;
+  - the threat model's path 4, the runbook and the README;
+  - `tests/test_approval_scope.py`: `app/api/proposals.py` in `CALLERS`, as its docstring says. One more line, by Timur's decision of 2026-12-04: T13's test empties `CALLERS` before its first assertion, which needs the file outside it, then sets it to the route as before;
+  - `tests/test_ui_page.py`: the scan's request and element rules, and the panel's markup;
+  - `tests/test_docs.py`.
+
 ## PR 16 — Recorded runs and evals v1
 
 **Purpose.** The eval harness scores, and the first cases are recorded.

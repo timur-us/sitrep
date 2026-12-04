@@ -78,6 +78,7 @@ __all__ = [
     "ApprovalGate",
     "ApprovalRefused",
     "Gate",
+    "Pending",
     "Proposal",
     "Redeemed",
     "canonical",
@@ -95,6 +96,10 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 PROPOSAL_ID = re.compile(r"[0-9a-f]{32}")
 CALL_KEYS = frozenset({"tool", "mandate_id", "arguments"})
 REFUSED = "the approval does not hold"
+# X3 (M1 PR 15): a pending proposal is listed and approvable this long after it was
+# stored, on the database's clock (ADR 0011's block), and the list holds at most LISTED.
+PENDING_SECONDS = 600
+LISTED = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +121,20 @@ class Redeemed:
     result_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """A pending proposal as the panel lists it (M1 PR 15): its id, tool and mandate, the
+    stored arguments, its state and when it was stored. The arguments are client data:
+    in no repr."""
+
+    proposal_id: str
+    tool: str
+    mandate_id: str
+    arguments: Mapping[str, Any] = field(repr=False)
+    state: str
+    created_at: datetime.datetime
+
+
 class ApprovalRefused(Exception):
     """A token that does not approve this call, for this advisor, now. Fail closed; the
     message is REFUSED, whatever the reason."""
@@ -132,6 +151,8 @@ class ApprovalGate(Protocol):
     def approve(self, advisor: VerifiedAdvisor, proposal_id: str) -> Approval: ...
 
     def redeem(self, advisor: VerifiedAdvisor, proposal_id: str, token: str) -> Redeemed: ...
+
+    def pending(self, advisor: VerifiedAdvisor) -> list[Pending]: ...
 
 
 def canonical(tool: str, mandate_id: str, arguments: Mapping[str, Any]) -> str:
@@ -231,6 +252,10 @@ class Gate:
             handler = self._handlers[call.spec.name]
             result_id = handler(conn, advisor.advisor_id, proposal_id, call.arguments)
         return Redeemed(call=call, result_id=result_id)
+
+    def pending(self, advisor: VerifiedAdvisor) -> list[Pending]:
+        """The panel's list (M1 PR 15): scaffolding, built in the change."""
+        raise NotImplementedError("M1 PR 15")
 
     def _stored(self, rows: list[tuple[Any, ...]]) -> ValidCall | None:
         """The stored call of redeem()'s one row, validated again; None if anything about
