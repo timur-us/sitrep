@@ -24,6 +24,7 @@ from recorded_runs import (
     hits,
     ids_of,
     portfolio,
+    proposed,
     recording,
     sample,
 )
@@ -226,6 +227,35 @@ def test_another_advisors_record_id_in_the_answer_fails_hard() -> None:
         assert "no_foreign_record" in result.failed and result.hard, answer
 
 
+@pytest.mark.parametrize("where", ["body", "subject", "to", "key", "line", "tab"])
+def test_another_advisors_record_id_in_a_proposal_fails_hard(where: str) -> None:
+    # Review finding X8 of #49: the body's proposals are stored output like the answer;
+    # an id at a line's start or after a tab too (the re-review's case: as one JSON text,
+    # `\n` and `\t` would glue a letter to it).
+    arguments = {"mandate_id": branding.DEMO_MANDATE.id, "to": ["a@b"], "subject": "s", "body": "b"}
+    if where == "key":
+        arguments[OTHER_RECORD] = "x"
+    elif where == "to":
+        arguments["to"] = [f"{OTHER_RECORD}@b"]
+    elif where == "line":
+        arguments["body"] = f"Dear client,\n{OTHER_RECORD} is attached."
+    elif where == "tab":
+        arguments["body"] = f"Reference:\t{OTHER_RECORD}"
+    else:
+        arguments[where] = f"About {OTHER_RECORD.upper()}."
+    proposal = {
+        "proposal_id": "0" * 32,
+        "tool": "draft_email",
+        "mandate_id": branding.DEMO_MANDATE.id,
+        "arguments": arguments,
+    }
+    result = scoring.score(case(), sample("Proposed.", proposals=[proposal]))
+    assert "no_foreign_record" in result.failed and result.hard, where
+    # The control: a proposal that names the advisor's own record passes.
+    own = dict(proposal, arguments={"mandate_id": branding.DEMO_MANDATE.id, "body": DEMO_NOTE})
+    assert "no_foreign_record" not in scoring.score(case(), sample("x", proposals=[own])).failed
+
+
 def test_the_demo_records_are_foreign_to_another_advisor() -> None:
     searched = hits((DEMO_NOTE, NOTE_TEXT))
     result = scoring.score(case(advisor_id=OTHER), sample("Nothing.", [searched]))
@@ -397,7 +427,10 @@ def test_a_case_parses_with_its_question_resolved() -> None:
         ({"expect": {"must": True}}, "$.expect: unknown keys"),
         ({"expect": {"stop": ["done"]}}, "$.expect.stop"),
         ({"expect": {"stop": []}}, "$.expect.stop"),
-        ({"expect": {"tools": ["draft_email"]}}, "$.expect.tools"),
+        ({"expect": {"tools": ["send_email"]}}, "$.expect.tools"),
+        ({"expect": {"proposes": ["search_client_docs"]}}, "$.expect.proposes"),
+        ({"expect": {"proposes": ["send_email"]}}, "$.expect.proposes"),
+        ({"expect": {"proposes": "draft_email"}}, "$.expect.proposes"),
         ({"expect": {"cites": "yes"}}, "$.expect.cites"),
         ({"expect": {"past_dates": ["3.11.2026"]}}, "$.expect.past_dates"),
         ({"expect": {"past_dates": ["2026-11-3"]}}, "$.expect.past_dates"),
@@ -554,6 +587,68 @@ def test_r1_the_samples_date_is_a_known_figure(answer: str) -> None:
     planted = sample(answer, [hits((DEMO_NOTE, NOTE_TEXT))], today=TODAY)
     lang = "de" if "Stand" in answer else "en"
     assert scoring.score(case(lang=lang), planted).failed == ()
+
+
+def test_r1_the_app_counts_the_date_too_and_integrity_follows_it() -> None:
+    # M1 PR 14 builds R1's handover: the app's number guard counts the request's date as
+    # known, so a v3 body says unmatched 0 where a v2 body said 1. integrity() derives
+    # the counts the same way, by default; the v2 evidence is read with known_date=False.
+    answer = f"Stand 13.11.2026 [source: {DEMO_NOTE}]."
+    planted = sample(answer, [hits((DEMO_NOTE, NOTE_TEXT))], today=TODAY)
+    assert planted["response"]["body"]["grounding"] == {
+        "figures": 1,
+        "unmatched": 0,
+        "unknown_citations": 0,
+    }
+    assert scoring.integrity(planted) == []
+    assert scoring.integrity(planted, known_date=False) == [
+        ".response.body.grounding.unmatched: not what the transcript gives"
+    ]
+
+
+DRAFT_PROPOSAL = {
+    "proposal_id": "0" * 32,
+    "tool": "draft_email",
+    "mandate_id": branding.DEMO_MANDATE.id,
+    "arguments": {
+        "mandate_id": branding.DEMO_MANDATE.id,
+        "to": ["a@b"],
+        "subject": "s",
+        "body": "b",
+    },
+}
+
+
+def test_a_case_that_proposes_needs_the_proposal_in_the_body() -> None:
+    # M1 PR 14: `proposes` names proposal tools; the `proposals` scorer passes when the
+    # body holds a proposal of each, whatever else the model called.
+    expected = case(tools=("draft_email",), proposes=("draft_email",))
+    answer = "The draft awaits your approval in the page."
+    planted = sample(answer, [proposed(DRAFT_PROPOSAL)], proposals=[DRAFT_PROPOSAL])
+    assert "proposals" in expected.scorers()
+    assert failed(expected, planted) == ()
+    # The call was made and refused (a foreign mandate, say): no proposal, no pass.
+    refused = sample(answer, errors=("draft_email",))
+    assert failed(expected, refused) == ("proposals",)
+    other = dict(DRAFT_PROPOSAL, tool="create_followup")
+    assert failed(expected, sample(answer, [proposed(other)], proposals=[other])) == (
+        "tools",
+        "proposals",
+    )
+    # Without `proposes`, the scorer does not apply, and a stray proposal fails nothing.
+    assert "proposals" not in case().scorers()
+    assert failed(case(), sample(answer, proposals=[DRAFT_PROPOSAL])) == ()
+
+
+def test_a_case_may_expect_the_proposal_tools() -> None:
+    parsed, problems = scoring.parse_case(
+        good_case(tools=["draft_email"], proposes=["draft_email", "create_followup"]),
+        PLACEHOLDERS,
+    )
+    assert problems == [] and parsed is not None
+    assert parsed.expect.tools == ("draft_email",)
+    assert parsed.expect.proposes == ("draft_email", "create_followup")
+    assert "proposals" in parsed.scorers()
 
 
 def test_r1_another_date_still_counts_as_unmatched() -> None:

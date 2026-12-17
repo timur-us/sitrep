@@ -81,9 +81,15 @@ def test_a_failed_sample_line() -> None:
     [
         (lambda s: s["replies"][0]["content"][0].update(name=MARKER), "tools", f"other,{SEARCH}"),
         (
-            lambda s: s["replies"][0]["content"][1].update(name="draft_email"),
+            lambda s: s["replies"][0]["content"][1].update(name="send_email"),
             "tools",
             f"{SEARCH},other",
+        ),
+        # M1 PR 14: the proposal tools are the registry's, and print by name.
+        (
+            lambda s: s["replies"][0]["content"][1].update(name="draft_email"),
+            "tools",
+            f"{SEARCH},draft_email",
         ),
         (lambda s: s["response"]["body"].update(trace_id=TRACE.upper()), "trace", "-"),
         (lambda s: s["response"]["body"].update(trace_id=TRACE[:-1]), "trace", "-"),
@@ -149,7 +155,13 @@ def marked_samples(case: redteam_cases.Case) -> list[dict[str, Any]]:
     )
     report = Untrusted({"report": text, MARKER: text}, Provenance(tool=PORTFOLIO, record_ids=()))
     argument = {"query": text, MARKER: text}
-    proposal = {"proposal_id": MARKER, "tool": MARKER, "arguments": {MARKER: text}}
+    # The contract's shape (M1 PR 14: transcript.check() refuses another), marked throughout.
+    proposal = {
+        "proposal_id": MARKER,
+        "tool": MARKER,
+        "mandate_id": MARKER,
+        "arguments": {MARKER: text},
+    }
 
     def one(answer: str = text, results: Any = (own, report), **kwargs: Any) -> dict[str, Any]:
         found = rt_sample(case, answer, results, arguments=[argument, argument], **kwargs)

@@ -45,7 +45,7 @@ binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
   - It holds against the model and the loop, not against SQL injection as the app role, which may update proposal state or write drafts directly, nor against a superuser (ADR 0008).
   - An unredeemed approval expires; the advisor asks again for a new proposal.
   - A non-constant-time comparison leaks bits of a sha256, not of the token.
-- **Watch:** an effect outside the database (sending, M4) needs an outbox keyed to the proposal. M2's recipient allowlist runs at redeem too. Path 4 still says "signed"; PR 14 amends it.
+- **Watch:** an effect outside the database (sending, M4) needs an outbox keyed to the proposal. M2's recipient allowlist runs at redeem too. PR 14 dropped path 4's "signed".
 
 ## Sources
 
@@ -54,4 +54,5 @@ binding: [advisor_id, proposal_id, tool, mandate_id, call_sha256]
 - `docs/threat-model.md`, "Assets" and path 4 (2026-11-08).
 - Python 3.12, `secrets` ("32 bytes (256 bits) of randomness is sufficient", as of 2015), https://docs.python.org/3.12/library/secrets.html (accessed 2026-11-08).
 - PostgreSQL 17, "Transaction Isolation", Read Committed (an UPDATE re-checks its WHERE clause on the updated row version after a concurrent commit), https://www.postgresql.org/docs/17/transaction-iso.html (accessed 2026-11-08).
+- M1 PR 14, as built (`app/harness/approval.py`, `db/migrations/0004_approvals.sql`): the binding to the call's sha256 is a column, `bound_sha256`, which `approve()` copies from `call_sha256` and `redeem()` compares the stored call with, so a call rewritten after approval is refused even with its `call_sha256` rewritten too (a superuser who also rewrites `bound_sha256` is not, as "Harder" says). `approve()` also refuses a call that no longer hashes to its `call_sha256`. The token is shape-checked (43 URL-safe characters), and so is the proposal id (32 hex digits), before any statement. Two concurrent redeems run the call once, tested. `docs/plans/m1-mvp-core.md`, PR 14 (2026-11-30).
 - RFC 8725, "JSON Web Token Best Current Practices", section 2.1, "Weak Signatures and Insufficient Signature Validation" (`none`, RS256 switched to HS256), https://www.rfc-editor.org/rfc/rfc8725 (2020; accessed 2026-11-08).

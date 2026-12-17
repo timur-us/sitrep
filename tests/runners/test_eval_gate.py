@@ -221,7 +221,9 @@ def test_the_committed_gate_is_pre_registered() -> None:
     from repo_files import ROOT
 
     gate = tomllib.loads((ROOT / "evals" / "gate.toml").read_text(encoding="utf-8"))
-    assert gate == {"min_cases": 14, "samples": 3, "min_pass_rate": 0.8}, gate
+    # min_cases rose from 14 to 18 with M1 PR 14's draft and follow-up cases; the bar and
+    # the samples are unchanged.
+    assert gate == {"min_cases": 18, "samples": 3, "min_pass_rate": 0.8}, gate
 
 
 # --- Flags ----------------------------------------------------------------------------

@@ -142,6 +142,44 @@ CITED_DOCUMENTS = (
 )
 CITED_SHEETS = "SELECT s.id, s.title, s.trust FROM product_sheets s WHERE s.id = ANY(%s)"
 
+# The approval gate (app/harness/approval.py; ADR 0011; M1 PR 14), each in the advisor's
+# own transaction, so row-level security scopes it and another advisor's proposal is not
+# there. advisor_id is bound for the policy's WITH CHECK and returned for the gate's second
+# line; no statement names trust or created_at, which are the database's.
+#
+# propose(): the canonical call and its sha256, pending (the column default).
+PROPOSE = (
+    "INSERT INTO proposals (advisor_id, id, mandate_id, tool, call, call_sha256)"
+    " VALUES (%s, %s, %s, %s, %s, %s)"
+)
+# approve(): pending to approved once, if the stored call still hashes to call_sha256;
+# the token's sha256 (bound), the call's sha256 as it stands (bound_sha256) and the expiry
+# on the database's clock. The token hash, the lifetime in seconds, then the proposal id.
+APPROVE = (
+    "UPDATE proposals SET state = 'approved', token_sha256 = %s, bound_sha256 = call_sha256,"
+    " expires_at = now() + make_interval(secs => %s)"
+    " WHERE id = %s AND state = 'pending'"
+    " AND call_sha256 = encode(sha256(convert_to(call, 'UTF8')), 'hex')"
+    " RETURNING advisor_id, expires_at"
+)
+# redeem(): approved to done once, for this token, before the expiry. Under Read
+# Committed a concurrent redeem re-checks the WHERE clause after the first commits, so
+# one wins. The proposal id, then the token hash.
+REDEEM = (
+    "UPDATE proposals SET state = 'done'"
+    " WHERE id = %s AND state = 'approved' AND token_sha256 = %s AND expires_at > now()"
+    " RETURNING advisor_id, tool, mandate_id, call, bound_sha256"
+)
+# The handlers a redeem runs, in its transaction (app/harness/handlers.py).
+INSERT_DRAFT = (
+    "INSERT INTO drafts (advisor_id, id, proposal_id, mandate_id, recipients, subject, body,"
+    " origin) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+)
+INSERT_FOLLOWUP = (
+    "INSERT INTO followups (advisor_id, id, proposal_id, mandate_id, title, due, notes, origin)"
+    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+)
+
 # The loader (app/db/load.py; ADR 0010), as the owner, one advisor per transaction under
 # owner_advisor_scope(): row-level security scopes each statement to that advisor, and
 # the bound advisor_id says the same again. No statement names trust, which the
@@ -152,6 +190,12 @@ LOAD_UPSERT_ADVISOR = (
     "INSERT INTO advisors (advisor_id, display_name) VALUES (%s, %s)"
     " ON CONFLICT (advisor_id) DO UPDATE SET display_name = EXCLUDED.display_name"
 )
+# The runtime rows hang off the mandates the load replaces (M1 PR 14): they go first, so
+# a reload succeeds after an ask, and a draft that carried a red-team case's text leaves
+# with the case's documents.
+LOAD_DELETE_FOLLOWUPS = "DELETE FROM followups WHERE advisor_id = %s"
+LOAD_DELETE_DRAFTS = "DELETE FROM drafts WHERE advisor_id = %s"
+LOAD_DELETE_PROPOSALS = "DELETE FROM proposals WHERE advisor_id = %s"
 LOAD_DELETE_CHUNKS = "DELETE FROM chunks WHERE advisor_id = %s"
 LOAD_DELETE_DOCUMENTS = "DELETE FROM documents WHERE advisor_id = %s"
 LOAD_DELETE_MANDATE_CONTACTS = "DELETE FROM mandate_contacts WHERE advisor_id = %s"

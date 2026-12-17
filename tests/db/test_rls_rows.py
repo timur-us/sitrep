@@ -9,8 +9,10 @@ and a table without a row factory fails, so a new table cannot skip these checks
   setting then reads '', not NULL). The owner, bound by FORCE, sees nothing and can
   change nothing without a context either.
 - Isolation: under one advisor, another advisor's rows are invisible by key; the app
-  role cannot write at all; the owner cannot write rows for another advisor, move a row
-  to one, or change theirs.
+  role writes only the approval gate's tables (M1 PR 14): it inserts its own proposals,
+  drafts and follow-ups and no other advisor's, updates its own proposals' state, and
+  deletes nothing; the owner cannot write rows for another advisor, move a row to one,
+  or change theirs.
 - A forged parameter is inert: payloads in English and German, shaped to break out of
   the real search statement and call set_config, are proven live through a tests-only
   ClientCursor with the payload spliced into the SQL text. Bound as a parameter, the
@@ -260,22 +262,80 @@ def write(verb: str, table: str) -> tuple[sql.Composable, dict]:
     return sql.SQL("DELETE FROM {}").format(table_id(table)) + own, params
 
 
+# The tables the app role may insert into, its own rows only (M1 PR 14, ADR 0011): the
+# approval gate's. tests/db/test_rls_catalog.py pins the columns; here, the rows.
+APP_INSERTS = frozenset(f"{names.SCHEMA}.{name}" for name in ("proposals", "drafts", "followups"))
+PROPOSALS = f"{names.SCHEMA}.proposals"
+
+
+def _prepare(conn: Connection, table: str, person: object, suffix: str) -> None:
+    """A draft or follow-up hangs off its own proposal: insert that first, as the app role."""
+    if table in APP_INSERTS and table != PROPOSALS:
+        row = rows_for(person.id, suffix)["proposals"]  # type: ignore[attr-defined]
+        conn.execute(insert_statement(PROPOSALS, row), row)
+
+
 @pytest.mark.parametrize("verb", ["INSERT", "UPDATE", "DELETE"])
-def test_isolation_app_role_cannot_write(app_pool: ConnectionPool, verb: str) -> None:
+def test_isolation_app_role_writes_only_the_approval_tables(
+    app_pool: ConnectionPool, verb: str
+) -> None:
+    # M1 PR 14: the corpus tables stay read-only; the approval gate's take an INSERT of
+    # the advisor's own row, and a proposal its state columns. No table takes a DELETE,
+    # and no UPDATE moves a row (advisor_id is no updatable column anywhere).
     problems = []
     for table in QUALIFIED:
         statement, params = write(verb, table)
+        allowed = verb == "INSERT" and table in APP_INSERTS
         # Rolled back either way: a write that went through leaves nothing behind.
         with (
             advisor_transaction(app_pool, verified(MINE)) as conn,
             conn.transaction(force_rollback=True),
         ):
+            if allowed:
+                _prepare(conn, table, MINE, "write-probe")
             outcome, changed = attempt(conn, statement, params)
-        if outcome is None:
+        if allowed and (outcome is not None or changed != 1):
+            problems.append(f"{verb} of an own row on {table}: {outcome or changed}")
+        elif not allowed and outcome is None:
             problems.append(f"{verb} on {table} as {names.APP_ROLE} went through ({changed} rows)")
-        elif "permission denied for table" not in outcome:
+        elif not allowed and "permission denied for table" not in outcome:
             problems.append(f"{verb} on {table}: {outcome}")
     assert not problems, "\n".join(problems)
+
+
+def test_isolation_app_role_inserts_no_row_of_another_advisor(app_pool: ConnectionPool) -> None:
+    # The policy's WITH CHECK, for each table the app role may insert into.
+    problems = []
+    for table in sorted(APP_INSERTS):
+        row = rows_for(OTHER.id, "write-probe")[table.rpartition(".")[2]]
+        with (
+            advisor_transaction(app_pool, verified(MINE)) as conn,
+            conn.transaction(force_rollback=True),
+        ):
+            outcome, _ = attempt(conn, insert_statement(table, row), row)
+        if outcome != "policy":
+            problems.append(f"{table}: {outcome or 'inserted'}")
+    assert not problems, "\n".join(problems)
+
+
+def test_isolation_app_role_updates_only_its_own_proposals_state(
+    app_pool: ConnectionPool, superuser: Connection
+) -> None:
+    # The state columns of the advisor's own proposal, and of no other advisor's: under
+    # MINE, OTHER's seeded proposal is not there to update.
+    state = sql.SQL("UPDATE {} SET state = state WHERE id = %s").format(table_id(PROPOSALS))
+    mine = rows_for(MINE.id, "1")["proposals"]["id"]
+    other = rows_for(OTHER.id, "1")["proposals"]["id"]
+    with (
+        advisor_transaction(app_pool, verified(MINE)) as conn,
+        conn.transaction(force_rollback=True),
+    ):
+        assert attempt(conn, state, (mine,)) == (None, 1)
+        assert attempt(conn, state, (other,)) == (None, 0)
+        call = sql.SQL("UPDATE {} SET call = call WHERE id = %s").format(table_id(PROPOSALS))
+        outcome, _ = attempt(conn, call, (mine,))
+    assert outcome is not None and "permission denied for table" in outcome, outcome
+    assert count(superuser, PROPOSALS, OTHER.id) >= 1  # non-vacuity: OTHER's row exists
 
 
 def test_isolation_owner_cannot_write_for_another_advisor(owner: Connection) -> None:

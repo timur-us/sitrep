@@ -72,6 +72,8 @@ LOOP: Mapping[str, str] = MappingProxyType(
         "tool_errors": f"{branding.SLUG}.loop.tool_errors",
         "error": f"{branding.SLUG}.loop.error",
         "error_cause": f"{branding.SLUG}.loop.error_cause",
+        # The ids of the proposals a request stored (M1 PR 14): random, approving nothing.
+        "proposals": f"{branding.SLUG}.loop.proposals",
         "figures": f"{branding.SLUG}.grounding.figures",
         "unmatched": f"{branding.SLUG}.grounding.unmatched",
         "unknown_citations": f"{branding.SLUG}.grounding.unknown_citations",

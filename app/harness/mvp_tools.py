@@ -13,20 +13,21 @@ Untrusted results; the other two return a Proposal, which approves nothing
 is decided by the login and row-level security. The handlers live apart from these
 declarations: the READ tools' in app/harness/handlers.py (M1 PR 8, ADR 0013), which look
 up a mandate id the model names only inside the advisor transaction
-(app/db/session.py), where another advisor's mandate does not exist; the other two are
-M1 PR 14's. Each argument has bounds; the canary scan and the recipient allowlist are
+(app/db/session.py), where another advisor's mandate does not exist; the other two go to
+the approval gate, which looks the mandate up the same way, and run only at a redeem
+(M1 PR 14). Each argument has bounds; the canary scan and the recipient allowlist are
 M2's (app/harness/policy.py).
 """
 
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
-from typing import Annotated, Literal
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.harness.approval import Proposal
 from app.harness.context import Untrusted
 from app.harness.tools import DataClass, Effect, ToolRegistry, ToolSpec
 
@@ -61,7 +62,10 @@ class DraftEmail(Arguments):
     # A tuple, so a validated call cannot gain a recipient (review finding sec-5).
     to: tuple[Address, ...] = Field(min_length=1, max_length=10)
     subject: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=20_000)
+    # 5,000 characters (M1 PR 14, PR 13's handover): the largest call the schema admits,
+    # every character four bytes, stays under the registry's 32 KiB cap, so the schema
+    # the model is shown is what the registry accepts (tests/harness/test_mvp_tools.py).
+    body: str = Field(min_length=1, max_length=5_000)
 
 
 class CreateFollowup(Arguments):
@@ -97,6 +101,19 @@ class Portfolio:
     title: str
     lang: str
     report: str
+
+
+@dataclass(frozen=True, slots=True)
+class Proposal:
+    """What a DRAFT or SIDE_EFFECT call becomes (app/harness/approval.py, M1 PR 14): a
+    pending approval's id, its tool, its mandate and its stored arguments. The model is
+    told the id and the tool only; POST /api/ask lists all four. Nothing here approves
+    anything."""
+
+    proposal_id: str
+    tool: str
+    mandate_id: str
+    arguments: Mapping[str, Any] = field(repr=False)  # client data: never in a repr
 
 
 TOOLS = (

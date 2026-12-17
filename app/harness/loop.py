@@ -1,19 +1,29 @@
 """The agent loop (ADR 0001; M1 plan, PR 10): one advisor question, one answer.
 
 run(advisor, question, mandate_id, today=…) calls the model, runs the READ tools it asks
-for, and returns the answer with its citations, grounding, usage, cost, stop and trace id.
+for, hands every DRAFT or SIDE_EFFECT call to the approval gate's propose(), and returns
+the answer with its citations, grounding, proposals, usage, cost, stop and trace id.
 Every control sits here, between the model and the tools, where tests reach it:
 
 - **Prompt.** The system prompt of app/harness/prompt.py, filled in with today, the date
   the caller passes (the route the server's, the live runner its own; M1 PR 16). The loop
   reads no clock.
-- **Tools.** The registry holds search_client_docs and get_portfolio only (read_registry),
-  until M1 PR 14 adds the proposal path. The model sees exactly the registry's schemas
-  (tool_definitions(), which recordings hash, ADR 0014), and no tool_choice (Sonnet 5.5
-  refuses a forced one). A call is validated by the registry; a RejectedCall goes back
-  to the model as error types, locations and the registry's fixed messages, and its
-  handler never runs. The advisor comes from the
+- **Tools.** The registry holds the four tools of app/harness/mvp_tools.py (registry();
+  M1 PR 14): search_client_docs and get_portfolio, which run their handlers, and
+  draft_email and create_followup, which need the advisor's approval. The model sees
+  exactly the registry's schemas (tool_definitions(), which recordings hash, ADR 0014),
+  and no tool_choice (Sonnet 5.5 refuses a forced one). A call is validated by the
+  registry; a RejectedCall goes back to the model as error types, locations and the
+  registry's fixed messages, and its handler never runs. The advisor comes from the
   login (CLAUDE.md rule 8), never from an argument.
+- **Proposals** (M1 PR 14, ADR 0011). The handlers are exactly the READ tools'; a
+  DRAFT or SIDE_EFFECT call goes to propose() instead, the gate's (app/harness/
+  approval.py), which the route binds: the loop holds no gate, so no path here reaches
+  approve() or redeem() (tests/test_approval_scope.py). propose() stores the call and
+  returns a Proposal; the model gets its id and tool, wrapped, and nothing that could
+  approve it; nothing runs on the model's word. A proposal's result is no source for
+  the number guard, its id no record. propose()'s failures are handled as a handler's,
+  so an unknown mandate reaches the model as `unknown_mandate`.
 - **Results.** Every tool result enters the context through wrap(), errors included, so
   each tool_result is inside `<untrusted …>` (CLAUDE.md rule 9). The tool_result blocks
   of one turn go back in one user message, alone and in the order of the tool_use blocks.
@@ -57,11 +67,13 @@ Every control sits here, between the model and the tools, where tests reach it:
   the prompt's version and hash, the model, token counts, stop, turns, the registered
   tool names called and the error types (sorted sets: order and repetition carry
   nothing), and the grounding counts, capped at SPAN_COUNT_CAP because the model steers
-  them (PR 9 review sec-4). Nothing is logged, and LoopResult's repr leaves out the
-  answer.
+  them (PR 9 review sec-4), and the ids of the proposals stored (M1 PR 14), sorted, never
+  their arguments. Nothing is logged, and LoopResult's repr leaves out the answer and
+  every proposal's arguments.
 
-Grounding (app/harness/grounding.py) runs over the answer and the results of this
-request; it reports and does not block (plan default 14).
+Grounding (app/harness/grounding.py) runs over the answer and the READ results of this
+request, with today's date as a known figure, since the prompt names it (M1 PR 14, R1's
+handover); it reports and does not block (plan default 14).
 """
 
 from __future__ import annotations
@@ -86,9 +98,9 @@ from app.harness.grounding import GroundingReport
 from app.harness.handlers import TOOL_FAILURES, ToolFailed
 from app.harness.model import ModelClient
 from app.harness.model_client import ModelCallError, PriceUnknown, cost_usd
-from app.harness.mvp_tools import TOOLS
+from app.harness.mvp_tools import TOOLS, Proposal, build_registry
 from app.harness.prompt import PROMPT_SHA256, PROMPT_VERSION, system_prompt
-from app.harness.tools import Effect, RejectedCall, ToolRegistry
+from app.harness.tools import Effect, RejectedCall, ToolRegistry, ValidCall
 from app.observability import tracing
 
 __all__ = [
@@ -96,9 +108,11 @@ __all__ = [
     "Handler",
     "LoopError",
     "LoopResult",
+    "Proposer",
     "RequestBudget",
     "Usage",
     "read_registry",
+    "registry",
     "run",
     "tool_definitions",
 ]
@@ -126,6 +140,8 @@ ATTEMPTS = 2
 UNKNOWN_TOOL = "unknown_tool"
 # An error type or a class name on the span: an identifier, else "other".
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# A proposal id on the span (M1 PR 14): the gate's form, else "other".
+_PROPOSAL_ID = re.compile(r"[0-9a-f]{32}")
 
 Stop = Literal["end_turn", "refusal", "budget", "max_turns"]
 # Every kind a LoopError may carry (the route maps each to a status, app/api/ask.py).
@@ -155,6 +171,13 @@ class Handler(Protocol):
     def __call__(self, advisor: VerifiedAdvisor, arguments: BaseModel) -> Untrusted[Any]: ...
 
 
+class Proposer(Protocol):
+    """The approval gate's propose() (app/harness/approval.py, M1 PR 14): the verified
+    advisor and a validated DRAFT or SIDE_EFFECT call in, the stored Proposal out."""
+
+    def __call__(self, advisor: VerifiedAdvisor, call: ValidCall) -> Proposal: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Usage:
     """Token counts over every call of the request; input includes cached tokens."""
@@ -173,6 +196,8 @@ class LoopResult:
     stop: Stop
     turns: int
     trace_id: str | None
+    # The proposals stored, in order (M1 PR 14); a Proposal's repr leaves out its arguments.
+    proposals: tuple[Proposal, ...] = ()
 
 
 class LoopError(Exception):
@@ -205,25 +230,31 @@ class RequestBudget:
 
 
 def read_registry() -> ToolRegistry:
-    """A registry with the READ tools of app/harness/mvp_tools.py, and nothing else."""
-    registry = ToolRegistry()
+    """A registry with the READ tools of app/harness/mvp_tools.py, and nothing else: the
+    tools the handlers serve."""
+    found = ToolRegistry()
     for spec in TOOLS:
         if spec.effect is Effect.READ:
-            registry.register(spec)
-    return registry
+            found.register(spec)
+    return found
+
+
+def registry() -> ToolRegistry:
+    """The registry the loop offers and validates with: the four tools (M1 PR 14)."""
+    return build_registry()
 
 
 def tool_definitions() -> list[dict[str, Any]]:
     """The tools as the model is sent them: name, description and the registry's schema,
     in the registry's order."""
-    registry = read_registry()
+    offered = registry()
     return [
         {
             "name": name,
-            "description": registry.spec(name).description,
-            "input_schema": registry.schema(name),
+            "description": offered.spec(name).description,
+            "input_schema": offered.schema(name),
         }
-        for name in registry.names()
+        for name in offered.names()
     ]
 
 
@@ -307,6 +338,7 @@ class _Record:
     error: str | None = None
     cause: str | None = None
     report: GroundingReport | None = None
+    proposals: list[str] = field(default_factory=list)
 
 
 def _identifier(name: object) -> str:
@@ -405,13 +437,15 @@ def _refused(name: str, errors: list[dict[str, Any]]) -> Untrusted[Any]:
 def _tool(
     block: Mapping[str, Any],
     advisor: VerifiedAdvisor,
-    registry: ToolRegistry,
+    offered: ToolRegistry,
     handlers: Mapping[str, Handler],
+    propose: Proposer,
     record: _Record,
-) -> tuple[Untrusted[Any], bool]:
-    """The tool's result and whether it is an error. Errors carry types, locations and
-    the registry's fixed messages: no input value."""
-    call = registry.validate_call(block["name"], block["input"])
+) -> tuple[Untrusted[Any], bool, Proposal | None]:
+    """The tool's result, whether it is an error, and the Proposal a DRAFT or
+    SIDE_EFFECT call stored. Errors carry types, locations and the registry's fixed
+    messages: no input value."""
+    call = offered.validate_call(block["name"], block["input"])
     if isinstance(call, RejectedCall):
         if call.tool is not None:
             record.tools.add(call.tool)
@@ -419,20 +453,26 @@ def _tool(
         errors = [
             {"type": error.type, "loc": list(error.loc), "msg": error.msg} for error in call.errors
         ]
-        return _refused(call.tool or UNKNOWN_TOOL, errors), True
+        return _refused(call.tool or UNKNOWN_TOOL, errors), True, None
     name = call.spec.name
     record.tools.add(name)
     record.calls += 1
     ended: str | None = None
+    proposed = call.spec.effect is not Effect.READ
+    result: Any = None
     try:
-        result = handlers[name](advisor, call.arguments)
+        if proposed:
+            # No handler runs on the model's word: the gate stores the call (M1 PR 14).
+            result = propose(advisor, call)
+        else:
+            result = handlers[name](advisor, call.arguments)
     except ToolFailed as error:
         if error.kind in TOOL_FAILURES:
             # A reviewed fixed word, never input: the model may act on it (M1 PR 12).
             record.errors.add(error.kind)
-            return _refused(name, [{"type": error.kind, "msg": TOOL_REFUSED}]), True
+            return _refused(name, [{"type": error.kind, "msg": TOOL_REFUSED}]), True, None
         record.errors.add(_identifier(type(error).__name__))
-        return _refused(name, [TOOL_FAILED]), True
+        return _refused(name, [TOOL_FAILED]), True, None
     except GuardError as error:
         # A broken boundary, not a failed call: M2 alarms on it. Its reason is a
         # reviewed word or None (app/db/session.py), never the message (M1 PR 17a-1).
@@ -442,14 +482,21 @@ def _tool(
     except Exception as error:  # noqa: BLE001 - the model learns that it failed, the turn goes on
         # The class name goes to the span only (review finding sec-8).
         record.errors.add(_identifier(type(error).__name__))
-        return _refused(name, [TOOL_FAILED]), True
+        return _refused(name, [TOOL_FAILED]), True, None
     if ended is not None:
         # Raised outside the except block, so the handler's exception, whose text may
         # name a value, is neither the cause nor the context (as for "internal").
         raise LoopError(ended)
+    if proposed:
+        if type(result) is not Proposal or result.tool != name:
+            raise LoopError("handler")
+        record.proposals.append(result.proposal_id)
+        # The id and the tool, wrapped like every result; no record, no argument.
+        value = {"proposal_id": result.proposal_id, "tool": result.tool}
+        return Untrusted(value, Provenance(tool=name, record_ids=())), False, result
     if type(result) is not Untrusted or result.provenance.tool != name:
         raise LoopError("handler")
-    return result, False
+    return result, False, None
 
 
 def _over_limit(record: _Record, in_turn: int) -> bool:
@@ -464,21 +511,25 @@ def run(
     *,
     client: ModelClient,
     handlers: Mapping[str, Handler],
+    propose: Proposer,
     model: str,
     today: datetime.date,
 ) -> LoopResult:
     """One advisor question through the loop on today; see the module docstring."""
     _check_inputs(question, mandate_id)
     system = system_prompt(today)  # TypeError for anything but a date
-    registry = read_registry()
-    if set(handlers) != set(registry.names()):
-        raise ValueError("the handlers must be exactly the registry's tools")
+    offered = registry()
+    if set(handlers) != set(read_registry().names()):
+        raise ValueError("the handlers must be exactly the registry's READ tools")
+    if not callable(propose):
+        raise TypeError("propose is the approval gate's propose()")
     tools = tool_definitions()
     budget = RequestBudget(REQUEST_BUDGET)
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": _first_message(question, mandate_id)}
     ]
     sources: list[Untrusted[Any]] = []
+    proposals: list[Proposal] = []
     record = _Record()
     answer = ""
     cost = Decimal(0)
@@ -543,17 +594,23 @@ def run(
             messages.append({"role": "assistant", "content": content})
             results = []
             for in_turn, block in enumerate(calls):
+                proposal: Proposal | None = None
                 if _over_limit(record, in_turn):
                     record.errors.add("call_limit")
                     limit = [{"type": "call_limit", "msg": "too many tool calls"}]
-                    named = block["name"] if block["name"] in registry else UNKNOWN_TOOL
+                    named = block["name"] if block["name"] in offered else UNKNOWN_TOOL
                     item, failed = _refused(named, limit), True
                 else:
-                    item, failed = _tool(block, advisor, registry, handlers, record)
+                    item, failed, proposal = _tool(
+                        block, advisor, offered, handlers, propose, record
+                    )
+                if proposal is not None:
+                    # Stored, whatever ends the turn next: the body lists it (M1 PR 14).
+                    proposals.append(proposal)
                 rendered = wrap(item)
                 budget.charge(_tokens(rendered))  # BudgetExceeded ends the turn below
-                if not failed:
-                    sources.append(item)
+                if not failed and proposal is None:
+                    sources.append(item)  # a proposal's receipt is no source
                 result = {"type": "tool_result", "tool_use_id": block["id"], "content": rendered}
                 results.append(result | ({"is_error": True} if failed else {}))
             messages.append({"role": "user", "content": results})
@@ -570,7 +627,8 @@ def run(
         # context: its message may carry text (round 2, N1; as model_client.py does).
         _trace(record, model)
         raise LoopError("internal")
-    record.report = grounding.check(answer, sources)
+    # Today's date is a known figure: the prompt names it (M1 PR 14, R1's handover).
+    record.report = grounding.check(answer, sources, today=today)
     _trace(record, model)
     return LoopResult(
         answer=answer,
@@ -581,6 +639,7 @@ def run(
         stop=record.stop,  # type: ignore[arg-type]
         turns=record.turns,
         trace_id=tracing.current_trace_id(),
+        proposals=tuple(proposals),
     )
 
 
@@ -607,6 +666,10 @@ def _trace(record: _Record, model: str) -> None:
         attributes[keys["error"]] = record.error
     if record.cause is not None:
         attributes[keys["error_cause"]] = record.cause
+    if record.proposals:
+        # Ids only, never arguments (M1 PR 14); sorted, as the tool names are.
+        ids = {item if _PROPOSAL_ID.fullmatch(item) else "other" for item in record.proposals}
+        attributes[keys["proposals"]] = sorted(ids)[:SPAN_LIST_CAP]
     if record.report is not None:
         for name in ("figures", "unmatched", "unknown_citations"):
             attributes[keys[name]] = min(getattr(record.report, name), SPAN_COUNT_CAP)

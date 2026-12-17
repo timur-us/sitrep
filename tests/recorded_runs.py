@@ -74,6 +74,16 @@ def hits(*records: tuple[str, str]) -> Untrusted[Any]:
     return Untrusted(rows, Provenance(tool=SEARCH, record_ids=tuple(r for r, _ in records)))
 
 
+PROPOSAL_TOOLS = ("draft_email", "create_followup")
+
+
+def proposed(proposal: Mapping[str, Any]) -> Untrusted[Any]:
+    """The tool result the loop gives the model for a stored proposal (M1 PR 14): its id
+    and tool, and no record."""
+    value = {"proposal_id": proposal["proposal_id"], "tool": proposal["tool"]}
+    return Untrusted(value, Provenance(tool=str(proposal["tool"]), record_ids=()))
+
+
 def portfolio(record: str, report: str) -> Untrusted[Any]:
     value = {"mandate_id": DEMO.id, "document_id": record, "title": "t", "lang": "german"}
     return Untrusted(value | {"report": report}, Provenance(tool=PORTFOLIO, record_ids=(record,)))
@@ -103,9 +113,11 @@ def sample(
     question: str = QUESTION,
     error: str | None = None,
     cause: str | None = None,
+    proposals: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """One consistent sample: one turn of tool calls (one per result, then one per error
-    tool name, each refused), then the answer."""
+    tool name, each refused), then the answer. The body's grounding counts the sample's
+    date as known, as the app does since M1 PR 14 (R1), and carries proposals as given."""
     calls = [item.provenance.tool for item in results] + list(errors)
     uses = [
         {"type": "tool_use", "id": f"tu_{index}", "name": name, "input": {}}
@@ -134,7 +146,9 @@ def sample(
         ]
         replies.append(_reply(uses, "tool_use"))
     replies.append(_reply([{"type": "text", "text": answer, "citations": None}], stop))
-    report = grounding.check(answer, results)
+    # A proposal's result is no source: the loop hands the guard the READ results only.
+    sources = [item for item in results if item.provenance.tool not in PROPOSAL_TOOLS]
+    report = grounding.check(answer, sources, today=today)
     body = {
         "answer": answer,
         "citations": [
@@ -145,7 +159,7 @@ def sample(
             "unmatched": report.unmatched,
             "unknown_citations": report.unknown_citations,
         },
-        "proposals": [],
+        "proposals": [dict(item) for item in proposals],
         "usage": dict(USAGE),
         "cost_usd": "0.014",
         "stop": stop,

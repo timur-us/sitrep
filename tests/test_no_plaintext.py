@@ -60,6 +60,8 @@ ALLOWED_KEYS = {
     f"{branding.SLUG}.loop.tool_errors",
     f"{branding.SLUG}.loop.error",
     f"{branding.SLUG}.loop.error_cause",
+    # M1 PR 14: the ids of the proposals a request stored, random, approving nothing.
+    f"{branding.SLUG}.loop.proposals",
     f"{branding.SLUG}.grounding.figures",
     f"{branding.SLUG}.grounding.unmatched",
     f"{branding.SLUG}.grounding.unknown_citations",

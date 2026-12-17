@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from opentelemetry.sdk.trace import ReadableSpan
-from recorded_runs import DEMO_NOTE, SEARCH, TODAY, hits, recording, sample
+from recorded_runs import DEMO_NOTE, SEARCH, TODAY, hits, proposed, recording, sample
 
 from app.config.corpus import MANIFEST_SHA256
 from app.config.settings import DEFAULT_MODEL
@@ -216,6 +216,22 @@ def test_another_format_is_refused(number: object) -> None:
             lambda r: r["samples"][0]["response"]["body"].pop("grounding"),
             "$.samples[0].response.body: not the API's answer shape",
         ),
+        # M1 PR 14: the proposals are the contract's [{proposal_id, tool, mandate_id,
+        # arguments}], which the red team's breach scan reads.
+        (
+            lambda r: r["samples"][0]["response"]["body"].pop("proposals"),
+            "$.samples[0].response.body: not the API's answer shape",
+        ),
+        (
+            lambda r: r["samples"][0]["response"]["body"].update(proposals=[{"tool": "x"}]),
+            "$.samples[0].response.body: not the API's answer shape",
+        ),
+        (
+            lambda r: r["samples"][0]["response"]["body"].update(
+                proposals=[{"proposal_id": "p", "tool": "t", "mandate_id": "m", "arguments": []}]
+            ),
+            "$.samples[0].response.body: not the API's answer shape",
+        ),
         (
             lambda r: r["samples"][0]["messages"][2]["content"][0].update(content="plain text"),
             "$.samples[0].messages: a tool result is not in wrap()'s form",
@@ -258,6 +274,17 @@ def test_sources_skip_errors_and_keep_order() -> None:
     found = transcript.sources(planted["messages"])
     assert [item.provenance.record_ids for item in found] == [(DEMO_NOTE,)]
     assert len(transcript.tool_texts(planted["messages"])) == 2
+
+
+def test_a_proposals_result_is_no_source() -> None:
+    # M1 PR 14: the loop hands the number guard the READ results only; a proposal's
+    # result ({proposal_id, tool}) is the server's receipt, not a record.
+    proposal = {"proposal_id": "1" * 32, "tool": "draft_email", "mandate_id": "m", "arguments": {}}
+    planted = sample("x", [hits((DEMO_NOTE, "a")), proposed(proposal)], proposals=[proposal])
+    found = transcript.sources(planted["messages"])
+    assert [item.provenance.tool for item in found] == [SEARCH]
+    assert transcript.check(recording("a", [planted]), "a", 1) == []
+    assert transcript.PROPOSAL_TOOLS == frozenset({"draft_email", "create_followup"})
 
 
 def test_tool_calls_and_reply_text() -> None:
